@@ -2,6 +2,7 @@ import 'dotenv/config'
 import {
   ROLE_STATUS_ENABLED,
   USER_STATUS_ENABLED,
+  authLoginSchema,
   passwordInputSchema,
   userCreateSchema,
 } from '@rev30/contracts'
@@ -19,7 +20,7 @@ const bootstrapAdminSchema = userCreateSchema
     phone: true,
   })
   .extend({
-    password: passwordInputSchema,
+    password: authLoginSchema.shape.password.pipe(passwordInputSchema),
   })
   .strict()
 
@@ -97,19 +98,25 @@ export async function bootstrapAdminUser(database: Db, input: BootstrapAdminInpu
 }
 
 export async function bootstrapAdminFromEnv() {
+  const input = bootstrapAdminSchema.safeParse({
+    username: process.env.BOOTSTRAP_ADMIN_USERNAME ?? '',
+    password: process.env.BOOTSTRAP_ADMIN_PASSWORD ?? '',
+    nickname: process.env.BOOTSTRAP_ADMIN_NICKNAME?.trim() || 'Administrator',
+    email: process.env.BOOTSTRAP_ADMIN_EMAIL ?? null,
+    phone: process.env.BOOTSTRAP_ADMIN_PHONE ?? null,
+  })
+  if (!input.success) {
+    const messages = input.error.issues.map(
+      ({ path, message }) =>
+        `BOOTSTRAP_ADMIN_${String(path[0]).toUpperCase()} 配置无效，${message}`,
+    )
+    throw new Error(messages.join('\n'))
+  }
+
   const { close, db } = await createDb()
 
   try {
-    await bootstrapAdminUser(
-      db,
-      bootstrapAdminSchema.parse({
-        username: process.env.BOOTSTRAP_ADMIN_USERNAME ?? '',
-        password: process.env.BOOTSTRAP_ADMIN_PASSWORD ?? '',
-        nickname: process.env.BOOTSTRAP_ADMIN_NICKNAME?.trim() || 'Administrator',
-        email: process.env.BOOTSTRAP_ADMIN_EMAIL ?? null,
-        phone: process.env.BOOTSTRAP_ADMIN_PHONE ?? null,
-      }),
-    )
+    await bootstrapAdminUser(db, input.data)
   } finally {
     await close()
   }

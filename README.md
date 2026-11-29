@@ -21,11 +21,16 @@ Rev30 是一个 TypeScript monorepo，包含 Vue 客户端、Hono API、共享�
 
 ## 本地开发
 
-首次运行先复制服务端环境文件，并在执行 `db:bootstrap` 前确认 `BOOTSTRAP_ADMIN_*` 账号信息。`db:bootstrap` 只需执行一次。本地签名密钥未设置时使用开发默认值。
+首次运行先安装依赖并复制服务端环境模板。本地签名密钥未设置时使用开发默认值。
 
 ```bash
 pnpm install
 cp apps/server/.env.example apps/server/.env
+```
+
+在 `apps/server/.env` 中设置 `BOOTSTRAP_ADMIN_PASSWORD`，并确认其他 `BOOTSTRAP_ADMIN_*` 账号信息。密码至少需要 8 位，且不能全为空白。然后执行以下命令，`db:bootstrap` 只在首次创建管理员时运行。
+
+```bash
 pnpm --filter @rev30/server db:bootstrap
 pnpm --filter @rev30/server icon-search:build
 pnpm dev

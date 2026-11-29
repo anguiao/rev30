@@ -4,9 +4,12 @@ import {
   USER_STATUS_DISABLED,
   USER_STATUS_ENABLED,
 } from '@rev30/contracts'
+import { parse } from 'dotenv'
 import { eq, inArray } from 'drizzle-orm'
-import { assert, describe, expect } from 'vitest'
-import { bootstrapAdminUser } from '../../src/db/bootstrap'
+import { readFileSync } from 'node:fs'
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as dbModule from '../../src/db'
+import { bootstrapAdminFromEnv, bootstrapAdminUser } from '../../src/db/bootstrap'
 import {
   authPasswordCredentials,
   systemRoles,
@@ -26,9 +29,46 @@ const adminInput = {
   phone: null,
 }
 
-describe('bootstrap admin user', () => {
-  dbTest('creates an enabled admin user with a password and the admin role', async ({ db }) => {
-    await bootstrapAdminUser(db, adminInput)
+describe('bootstrap admin from env', () => {
+  const example = parse(readFileSync(new URL('../../.env.example', import.meta.url)))
+
+  beforeEach(() => {
+    vi.stubEnv('BOOTSTRAP_ADMIN_USERNAME', adminInput.username)
+    vi.stubEnv('BOOTSTRAP_ADMIN_NICKNAME', adminInput.nickname)
+    vi.stubEnv('BOOTSTRAP_ADMIN_EMAIL', adminInput.email)
+    vi.stubEnv('BOOTSTRAP_ADMIN_PHONE', undefined)
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['the unconfigured template', example.BOOTSTRAP_ADMIN_PASSWORD, '请输入密码'],
+    ['an unset password', undefined, '请输入密码'],
+    ['a whitespace-only password', ' '.repeat(8), '请输入密码'],
+    ['a short password', '1234567', '密码至少需要 8 位'],
+  ] as const)('rejects %s before opening the database', async (_scenario, password, reason) => {
+    vi.stubEnv('BOOTSTRAP_ADMIN_PASSWORD', password)
+    const createDb = vi
+      .spyOn(dbModule, 'createDb')
+      .mockRejectedValue(new Error('Unexpected database access'))
+
+    await expect(bootstrapAdminFromEnv()).rejects.toThrow(
+      new Error(`BOOTSTRAP_ADMIN_PASSWORD 配置无效，${reason}`),
+    )
+    expect(createDb).not.toHaveBeenCalled()
+  })
+
+  dbTest('creates an enabled admin with the exact configured password', async ({ db }) => {
+    const password = `  ${adminInput.password}  `
+    vi.stubEnv('BOOTSTRAP_ADMIN_PASSWORD', password)
+    vi.spyOn(dbModule, 'createDb').mockResolvedValue({
+      db,
+      close: vi.fn().mockResolvedValue(undefined),
+    })
+    await bootstrapAdminFromEnv()
 
     const [user] = await db.select().from(systemUsers)
     const [adminRole] = await db.select().from(systemRoles).where(eq(systemRoles.code, 'admin'))
@@ -53,9 +93,11 @@ describe('bootstrap admin user', () => {
     ])
     const [credential] = credentials
     assert(credential, 'Expected admin password credential')
-    await expect(verifyPassword(adminInput.password, credential.passwordHash)).resolves.toBe(true)
+    await expect(verifyPassword(password, credential.passwordHash)).resolves.toBe(true)
   })
+})
 
+describe('bootstrap admin user', () => {
   dbTest(
     'rejects repeated initialization with the same or a different username',
     async ({ db }) => {

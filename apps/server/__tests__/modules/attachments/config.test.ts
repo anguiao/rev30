@@ -22,14 +22,15 @@ describe('attachment config', () => {
   })
 
   it('trims signing secret and reads valid settings', () => {
+    const secret = 's'.repeat(32)
     expect(
       readAttachmentConfig({
         NODE_ENV: 'production',
-        ATTACHMENT_SIGNING_SECRET: '  signing-secret  ',
+        ATTACHMENT_SIGNING_SECRET: `  ${secret}  `,
         ATTACHMENT_STORAGE_DIR: '/tmp/attachments',
       }),
     ).toEqual({
-      signingSecret: 'signing-secret',
+      signingSecret: secret,
       storageDir: '/tmp/attachments',
     })
   })

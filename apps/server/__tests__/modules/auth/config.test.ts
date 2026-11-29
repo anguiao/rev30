@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { readAuthConfig } from '../../../src/modules/auth/config'
 
 const maximumCookieLifetimeSeconds = 400 * 24 * 60 * 60
+const productionSecrets = {
+  JWT_ACCESS_SECRET: 'a'.repeat(32),
+  JWT_REFRESH_SECRET: 'r'.repeat(32),
+  JWT_ATTACHMENT_SECRET: 't'.repeat(32),
+}
 
 describe('auth config', () => {
   it('uses development defaults for local and test environments', () => {
@@ -19,9 +24,7 @@ describe('auth config', () => {
     (missing) => {
       const env = {
         NODE_ENV: 'production',
-        JWT_ACCESS_SECRET: 'access-secret',
-        JWT_REFRESH_SECRET: 'refresh-secret',
-        JWT_ATTACHMENT_SECRET: 'attachment-secret',
+        ...productionSecrets,
       }
       expect(() => readAuthConfig({ ...env, [missing]: undefined })).toThrow(
         `生产环境必须设置 ${missing}`,
@@ -33,17 +36,15 @@ describe('auth config', () => {
     expect(
       readAuthConfig({
         NODE_ENV: 'production',
-        JWT_ACCESS_SECRET: 'access-secret',
-        JWT_REFRESH_SECRET: 'refresh-secret',
-        JWT_ATTACHMENT_SECRET: 'attachment-secret',
+        ...productionSecrets,
         JWT_ACCESS_EXPIRES_IN_SECONDS: '60',
         JWT_REFRESH_EXPIRES_IN_SECONDS: '120',
         JWT_ATTACHMENT_EXPIRES_IN_SECONDS: '90',
       }),
     ).toEqual({
-      accessSecret: 'access-secret',
-      refreshSecret: 'refresh-secret',
-      attachmentSecret: 'attachment-secret',
+      accessSecret: productionSecrets.JWT_ACCESS_SECRET,
+      refreshSecret: productionSecrets.JWT_REFRESH_SECRET,
+      attachmentSecret: productionSecrets.JWT_ATTACHMENT_SECRET,
       accessExpiresInSeconds: 60,
       refreshExpiresInSeconds: 120,
       attachmentExpiresInSeconds: 90,

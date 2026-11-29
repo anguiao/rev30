@@ -1,13 +1,16 @@
 import { readPositiveIntegerEnv } from '../../runtime/env'
+import { readProductionSigningSecret } from '../../runtime/signing-secrets'
 
 const defaultAccessExpiresInSeconds = 900
 const defaultRefreshExpiresInSeconds = 604800
 const defaultAttachmentExpiresInSeconds = 86400
 // Hono rejects cookies with a Max-Age greater than 400 days.
 const maximumCookieMaxAgeInSeconds = 400 * 24 * 60 * 60
-const developmentAccessSecret = 'rev30-development-access-secret'
-const developmentRefreshSecret = 'rev30-development-refresh-secret'
-const developmentAttachmentSecret = 'rev30-development-attachment-secret'
+const developmentSecrets = {
+  JWT_ACCESS_SECRET: 'rev30-development-access-secret',
+  JWT_REFRESH_SECRET: 'rev30-development-refresh-secret',
+  JWT_ATTACHMENT_SECRET: 'rev30-development-attachment-secret',
+}
 
 export type AuthConfig = {
   accessSecret: string
@@ -21,22 +24,11 @@ export type AuthConfig = {
 
 export function readAuthConfig(env = process.env): AuthConfig {
   const isProduction = env.NODE_ENV === 'production'
-  const accessSecret = env.JWT_ACCESS_SECRET ?? (isProduction ? undefined : developmentAccessSecret)
-  const refreshSecret =
-    env.JWT_REFRESH_SECRET ?? (isProduction ? undefined : developmentRefreshSecret)
-  const attachmentSecret =
-    env.JWT_ATTACHMENT_SECRET ?? (isProduction ? undefined : developmentAttachmentSecret)
-
-  if (!accessSecret) {
-    throw new Error('生产环境必须设置 JWT_ACCESS_SECRET')
-  }
-
-  if (!refreshSecret) {
-    throw new Error('生产环境必须设置 JWT_REFRESH_SECRET')
-  }
-
-  if (!attachmentSecret) {
-    throw new Error('生产环境必须设置 JWT_ATTACHMENT_SECRET')
+  function readSecret(name: keyof typeof developmentSecrets) {
+    if (isProduction) return readProductionSigningSecret(env, name)
+    const value = env[name] ?? developmentSecrets[name]
+    if (!value) throw new Error(`必须设置 ${name}`)
+    return value
   }
 
   const refreshExpiresInSeconds = readPositiveIntegerEnv(
@@ -68,9 +60,9 @@ export function readAuthConfig(env = process.env): AuthConfig {
   }
 
   return {
-    accessSecret,
-    refreshSecret,
-    attachmentSecret,
+    accessSecret: readSecret('JWT_ACCESS_SECRET'),
+    refreshSecret: readSecret('JWT_REFRESH_SECRET'),
+    attachmentSecret: readSecret('JWT_ATTACHMENT_SECRET'),
     accessExpiresInSeconds,
     refreshExpiresInSeconds,
     attachmentExpiresInSeconds,

@@ -11,8 +11,10 @@ import { startScheduledJobs } from './modules/ops/scheduled-jobs/startup'
 import { logger } from './runtime/logger'
 import { createOperationLogRuntime } from './runtime/operation-log'
 import { closeServer, registerShutdownHandlers } from './runtime/shutdown'
+import { validateProductionSigningSecrets } from './runtime/signing-secrets'
 import { readTrustedProxyPolicy } from './runtime/trusted-proxy'
 
+validateProductionSigningSecrets()
 const port = Number(process.env.PORT ?? 3000)
 const { close: closeDb, db } = await createDb()
 

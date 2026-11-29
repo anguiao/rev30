@@ -21,7 +21,7 @@ Rev30 是一个 TypeScript monorepo，包含 Vue 客户端、Hono API、共享�
 
 ## 本地开发
 
-首次运行先复制服务端环境文件，并在执行 `db:bootstrap` 前确认 `BOOTSTRAP_ADMIN_*` 账号信息；本地认证密钥也建议改成非默认值。`db:bootstrap` 只需执行一次。
+首次运行先复制服务端环境文件，并在执行 `db:bootstrap` 前确认 `BOOTSTRAP_ADMIN_*` 账号信息。`db:bootstrap` 只需执行一次。本地签名密钥未设置时使用开发默认值。
 
 ```bash
 pnpm install
@@ -34,6 +34,8 @@ pnpm dev
 服务端默认监听 `http://localhost:3000`，客户端默认监听 `http://localhost:3200`。
 
 开发环境默认使用 `.pglite/dev` 并自动应用迁移，不需要 `DATABASE_URL`。生产环境使用 PostgreSQL 18 或更高版本，并设置 `NODE_ENV=production` 和 `DATABASE_URL`。
+
+首次生产部署时，为 `ATTACHMENT_SIGNING_SECRET`、`JWT_ACCESS_SECRET`、`JWT_REFRESH_SECRET` 和 `JWT_ATTACHMENT_SECRET` 分别运行一次 `openssl rand -hex 32`，将四个结果保存在部署系统中，供服务重启时使用。服务连接数据库前会校验这四项。每个值去除首尾空白后须至少有 32 个 UTF-8 字节，且四个值必须互不相同。
 
 客户端 IP 默认只使用 socket IP。只有实际受控的反向代理或负载均衡器出口 IP/CIDR 才应配置到 `TRUSTED_PROXY_CIDRS`；这些代理必须覆盖客户端传入的 `X-Forwarded-For`，或按规范向现有链追加其直连来源地址，不能原样信任客户端传入的整条链。正式值由部署系统注入。
 

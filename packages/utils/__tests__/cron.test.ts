@@ -42,6 +42,16 @@ describe('cron schedule utilities', () => {
     expect(() => parseCronSchedule({ expression, timezone }, from)).toThrow()
   })
 
+  it('rejects a one-time date when validating and previewing a recurring schedule', () => {
+    const from = new Date('2026-01-01T00:00:00.000Z')
+    const schedule = { expression: '2026-01-02T00:00:00Z', timezone: 'UTC' }
+
+    expect(() => parseCronSchedule(schedule, from)).toThrow('定时任务只支持周期性 Cron 表达式')
+    expect(() => getNextCronOccurrences(schedule, from, 5)).toThrow(
+      '定时任务只支持周期性 Cron 表达式',
+    )
+  })
+
   it('returns exactly the requested number of occurrences strictly after from', () => {
     const from = new Date('2026-01-01T00:00:00.000Z')
 

@@ -8,7 +8,7 @@ import {
   scheduledJobSchema,
 } from '@rev30/contracts'
 import { eq } from 'drizzle-orm'
-import { assert, describe, expect, vi } from 'vitest'
+import { assert, describe, expect, onTestFinished, vi } from 'vitest'
 import { opsJobRuns, opsScheduledJobs } from '../../../../src/db/schema'
 import {
   createApp,
@@ -22,6 +22,7 @@ import {
   ScheduledJobStateConflictError,
 } from '../../../../src/modules/ops/scheduled-jobs/errors'
 import { scheduledJobTaskKeys } from '../../../../src/modules/ops/scheduled-jobs/registry'
+import { createScheduledJobRepository } from '../../../../src/modules/ops/scheduled-jobs/repository'
 import type { ScheduledJobScheduler } from '../../../../src/modules/ops/scheduled-jobs/scheduler'
 import { dbTest } from '../../../fixtures/database'
 
@@ -212,6 +213,48 @@ describe('scheduled job HTTP routes', () => {
           targetLabel: null,
         },
       ])
+    },
+  )
+
+  dbTest(
+    'preserves the recurring plan when a one-time date is rejected and initializes after the first due time',
+    async ({ db }) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      onTestFinished(() => {
+        vi.useRealTimers()
+      })
+      vi.setSystemTime(new Date('2026-08-25T12:00:00.000Z'))
+
+      const operator = await createSystemAccessFixture(db, {
+        accessCodes: ['ops:scheduled-job:update'],
+      })
+      const app = createApp(db)
+      const repository = createScheduledJobRepository(db)
+
+      function savePlan(cronExpression: string) {
+        return app.request(`/api/ops/scheduled-jobs/${taskKey}`, {
+          method: 'PUT',
+          headers: { ...operator.authHeaders, 'content-type': 'application/json' },
+          body: JSON.stringify({ cronExpression, timezone: 'UTC' }),
+        })
+      }
+
+      const accepted = await savePlan('@daily')
+      expect(accepted.status).toBe(200)
+      const saved = await repository.findPlan(taskKey)
+      assert(saved?.nextRunAt)
+      expect(saved.nextRunAt).toEqual(new Date('2026-08-26T00:00:00.000Z'))
+
+      const rejected = await savePlan(saved.nextRunAt.toISOString())
+      expect(rejected.status).toBe(400)
+      expect(await repository.findPlan(taskKey)).toEqual(saved)
+
+      await expect(
+        repository.initialize({
+          taskKeys: scheduledJobTaskKeys,
+          startupAt: new Date('2026-08-26T00:05:00.000Z'),
+        }),
+      ).resolves.toEqual({ interruptedRuns: [], recoverableRuns: [] })
     },
   )
 

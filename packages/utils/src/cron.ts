@@ -24,14 +24,19 @@ function getOccurrences(schedule: CronSchedule, from: Date, count: number): Date
     throw new RangeError('未来时刻数量必须是正安全整数')
   }
 
-  let occurrences: Date[]
+  let occurrences: Date[] | null
   try {
-    occurrences = new Cron(schedule.expression, {
+    const cron = new Cron(schedule.expression, {
       mode: '5-part',
       timezone: schedule.timezone,
-    }).nextRuns(count, from)
+    })
+    occurrences = cron.getOnce() === null ? cron.nextRuns(count, from) : null
   } catch {
     throw new Error('Cron 表达式或时区无效')
+  }
+
+  if (occurrences === null) {
+    throw new Error('定时任务只支持周期性 Cron 表达式')
   }
 
   if (

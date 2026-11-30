@@ -80,15 +80,16 @@ describe('operation log runtime', () => {
     for (let index = 0; index < 32; index += 1) {
       runtime.receiver(createEvent(index))
     }
-    runtime.receiver(createEvent(32))
+    const overflow = createEvent(32)
+    runtime.receiver(overflow)
 
     expect(writer).toHaveBeenCalledTimes(1)
     expect(writer).toHaveBeenCalledWith({
       ...createEvent(0),
       createdAt: new Date('2026-08-19T00:00:00.000Z'),
     })
-    expect(logger.warn).toHaveBeenCalledWith(
-      { operationLogErrorKind: 'full' },
+    expect(logger.warn).toHaveBeenCalledExactlyOnceWith(
+      { action: overflow.action, operationLogErrorKind: 'full', requestId: overflow.requestId },
       'operation log enqueue failed',
     )
 
@@ -96,6 +97,40 @@ describe('operation log runtime', () => {
     firstWrite.resolve()
     await vi.waitFor(() => expect(writer.mock.settledResults[0]?.type).toBe('fulfilled'))
     expect(writer).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the last four slots available for writes and exports', async () => {
+    const firstWrite = deferred()
+    const persistedActions: string[] = []
+    const database = createDatabase(async ({ action }) => {
+      await firstWrite.promise
+      persistedActions.push(action)
+    })
+    const logger = createLoggerSpy()
+    const runtime = createOperationLogRuntime(database, logger)
+    onTestFinished(() => runtime.stop())
+
+    for (let index = 0; index < 29; index += 1) {
+      runtime.receiver({ ...createEvent(index), action: 'system:user:list' })
+    }
+    runtime.receiver(createEvent(29))
+    runtime.receiver({ ...createEvent(30), action: 'system:user:view' })
+    runtime.receiver({
+      ...createEvent(31),
+      module: 'content',
+      action: 'content:icon-set:export',
+      targetType: 'icon-set',
+    })
+    firstWrite.resolve()
+
+    await vi.waitFor(() =>
+      expect(persistedActions).toEqual([
+        ...Array<string>(28).fill('system:user:list'),
+        'system:user:update',
+        'content:icon-set:export',
+      ]),
+    )
+    expect(logger.warn).toHaveBeenCalledTimes(2)
   })
 
   it('writes strictly in FIFO order with one consumer and continues after one failure', async () => {

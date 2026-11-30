@@ -32,6 +32,7 @@ export type OperationLogEvent = Readonly<{
 export type OperationLogEventReceiver = (event: OperationLogEvent) => void
 
 const OPERATION_LOG_BUFFER_CAPACITY = 32
+const OPERATION_LOG_QUERY_CAPACITY = OPERATION_LOG_BUFFER_CAPACITY - 4
 
 async function writeOperationLogEvent(database: Db, event: OperationLogEvent) {
   await database.insert(opsOperationLogs).values({
@@ -87,8 +88,13 @@ export function createOperationLogRuntime(database: Db, logger: Logger) {
         return
       }
 
-      if (entries.length === OPERATION_LOG_BUFFER_CAPACITY) {
-        logger.warn({ operationLogErrorKind: 'full' }, 'operation log enqueue failed')
+      const isQuery = event.action.endsWith(':list') || event.action.endsWith(':view')
+      const capacity = isQuery ? OPERATION_LOG_QUERY_CAPACITY : OPERATION_LOG_BUFFER_CAPACITY
+      if (entries.length >= capacity) {
+        logger.warn(
+          { action: event.action, operationLogErrorKind: 'full', requestId: event.requestId },
+          'operation log enqueue failed',
+        )
         return
       }
 

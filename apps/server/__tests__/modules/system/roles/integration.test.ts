@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { describe, expect } from 'vitest'
+import { describe, expect, vi } from 'vitest'
 import type { z } from 'zod'
 import { Hono } from 'hono'
 import { eq, inArray } from 'drizzle-orm'
@@ -73,7 +73,7 @@ async function createRole(app: Hono, body: z.input<typeof roleCreateSchema>) {
 
 describe('role routes', () => {
   dbTest(
-    'creates roles with resource ids and returns resources sorted by resource sort order',
+    'locks resources in one ordered query on role creation and returns them in display order',
     async ({ db: database }) => {
       const app = await createTestApp(database)
       const action = await createResource(database, {
@@ -88,6 +88,7 @@ describe('role routes', () => {
         type: RESOURCE_TYPE_DIRECTORY,
         sortOrder: 1,
       })
+      const prepare = vi.spyOn(database._.session, 'prepareQuery')
 
       const { body, response } = await createRole(app, {
         name: 'Administrator',
@@ -97,6 +98,12 @@ describe('role routes', () => {
       })
 
       expect(response.status).toBe(201)
+      const resourceLocks = prepare.mock.calls
+        .map(([query]) => query.sql)
+        .filter((sql) => sql.includes('from "system_resources"') && sql.includes(' for update'))
+      expect(resourceLocks).toEqual([
+        expect.stringMatching(/order by "system_resources"\."id"(?: asc)? for update$/),
+      ])
       expect(body).toMatchObject({
         name: 'Administrator',
         code: 'test-admin',

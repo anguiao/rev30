@@ -1,10 +1,12 @@
 import type { IconifyJSON } from '@iconify/types'
 import { Hono } from 'hono'
-import { describe, expect } from 'vitest'
+import { describe, expect, vi } from 'vitest'
 import { createApp } from '../../helpers/app'
 import { customIconSetIcons, customIconSets } from '../../../src/db/schema'
 import { createAuthMiddleware } from '../../../src/middleware/auth'
 import { createIconRoutes } from '../../../src/modules/icons/routes'
+import * as builtinReader from '../../../src/modules/icons/builtin-reader'
+import { BuiltinIconReaderBusyError } from '../../../src/modules/icons/errors'
 import { dbTest, type TestDatabase } from '../../fixtures/database'
 
 const builtinIconDataCacheControl = 'public, max-age=604800, min-refresh=604800, immutable'
@@ -47,6 +49,19 @@ function expectIconCacheControl(response: Response, cacheControl: string) {
 }
 
 describe('icon routes', () => {
+  dbTest('returns a non-cacheable 503 when the builtin reader is busy', async ({ db }) => {
+    const read = vi
+      .spyOn(builtinReader, 'readBuiltinIconData')
+      .mockRejectedValueOnce(new BuiltinIconReaderBusyError())
+    try {
+      const response = await createIconTestApp(db).request('/api/icons/lucide.json?icons=book-open')
+      expect(response.status).toBe(503)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+    } finally {
+      read.mockRestore()
+    }
+  })
+
   dbTest('returns requested Iconify JSON without authentication', async ({ db }) => {
     const app = createIconTestApp(db)
 

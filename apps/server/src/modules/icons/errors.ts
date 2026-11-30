@@ -1,5 +1,11 @@
 import { iconErrorCodeSchema } from '@rev30/contracts'
 
+export class BuiltinIconReaderBusyError extends Error {
+  constructor() {
+    super('图标读取繁忙，请稍后重试')
+  }
+}
+
 export class InvalidIconCursorError extends Error {
   readonly code = iconErrorCodeSchema.enum.INVALID_ICON_CURSOR
 

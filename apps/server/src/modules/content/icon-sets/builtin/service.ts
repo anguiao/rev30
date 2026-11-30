@@ -1,5 +1,4 @@
 import { normalizeSearchText } from '@rev30/utils'
-import { lookupCollection } from '@iconify/json'
 import type { IconifyJSON } from '@iconify/types'
 import type {
   BuiltinIconListResponse,
@@ -15,14 +14,11 @@ import {
   getBuiltinIconSubset,
   loadIconCollections,
 } from '../../../icons/builtin'
+import { readBuiltinIconData } from '../../../icons/builtin-reader'
 import { searchIconDocuments } from '../../../icons/search/repository'
 import { formatIconBrowseCursor, parseIconBrowseCursor } from '../../../icons/cursor'
 
-function mapIcon(
-  iconSet: IconifyJSON,
-  name: string,
-  setName = iconSet.info?.name ?? iconSet.prefix,
-): IconSetIconItem | undefined {
+function mapIcon(iconSet: IconifyJSON, name: string, setName: string): IconSetIconItem | undefined {
   const icon = getIconData(iconSet, name)
   if (icon === null) return undefined
   const rendered = iconToSVG(icon)
@@ -52,7 +48,7 @@ export async function browseBuiltinIcons(
     dataVersion: ICON_PACKAGE_VERSION,
   }
   const afterId = parseIconBrowseCursor(query.cursor, cursorOptions)
-  if (query.prefix && !collections[query.prefix])
+  if (query.prefix && !Object.hasOwn(collections, query.prefix))
     return { list: [], nextCursor: null, pageSize: query.pageSize }
   const prefixes = (query.prefix ? [query.prefix] : Object.keys(collections)).sort((a, b) => {
     if (a === b) return 0
@@ -61,13 +57,14 @@ export async function browseBuiltinIcons(
   const collected: IconSetIconItem[] = []
   for (const prefix of prefixes) {
     if (afterId && !afterId.startsWith(`${prefix}:`) && `${prefix}:` < afterId) continue
-    const iconSet = await lookupCollection(prefix)
-    for (const name of Object.keys(iconSet.icons).sort()) {
-      const id = `${prefix}:${name}`
-      if (afterId && id <= afterId) continue
-      const item = mapIcon(iconSet, name)
+    const page = await readBuiltinIconData({
+      prefix,
+      afterId,
+      limit: query.pageSize + 1 - collected.length,
+    })
+    for (const [name, subset] of page.subsets) {
+      const item = mapIcon(subset, name, page.setName)
       if (item) collected.push(item)
-      if (collected.length > query.pageSize) break
     }
     if (collected.length > query.pageSize) break
   }

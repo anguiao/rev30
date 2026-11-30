@@ -4,6 +4,7 @@ import { createApp } from './app'
 import { createDb } from './db'
 import { readAttachmentConfig } from './modules/attachments/config'
 import { createAttachmentStorage } from './modules/attachments/storage'
+import { startBuiltinIconWorker, stopBuiltinIconWorker } from './modules/icons/builtin-reader'
 import { startIconSearchIndexPreparation } from './modules/icons/search/indexing/lifecycle'
 import { initializeIconSearchDictionary } from './modules/icons/search/dictionary'
 import { readScheduledJobRetentionConfig } from './modules/ops/scheduled-jobs/config'
@@ -15,6 +16,8 @@ import { validateProductionSigningSecrets } from './runtime/signing-secrets'
 import { readTrustedProxyPolicy } from './runtime/trusted-proxy'
 
 validateProductionSigningSecrets()
+startBuiltinIconWorker()
+
 const port = Number(process.env.PORT ?? 3000)
 const { close: closeDb, db } = await createDb()
 
@@ -55,12 +58,17 @@ const server = serve(
 )
 
 registerShutdownHandlers(async () => {
-  const results = await Promise.allSettled([closeServer(server), scheduledJobs.stop()])
+  // In-flight HTTP requests can still be waiting for the icon worker.
+  const serviceResults = await Promise.allSettled([closeServer(server), scheduledJobs.stop()])
   operationLog.stop()
-  await iconSearchPreparation
+
+  const backgroundResults = await Promise.allSettled([
+    stopBuiltinIconWorker(),
+    iconSearchPreparation,
+  ])
   await closeDb()
 
-  for (const result of results) {
+  for (const result of [...serviceResults, ...backgroundResults]) {
     if (result.status === 'rejected') throw result.reason
   }
 })

@@ -3,6 +3,11 @@ import { iconSetIconItemSchema } from '@rev30/contracts'
 import { dbTest } from '../../../../fixtures/database'
 import { builtinSearchFacts, replaceIconSearchDocuments } from '../../../../fixtures/icon-search'
 
+vi.mock(
+  '../../../../../src/modules/icons/builtin-reader',
+  () => import('../../../../helpers/builtin-icon-worker'),
+)
+
 async function loadBuiltinIconSearchService() {
   const { loadIconSearchDictionary } =
     await import('../../../../../src/modules/icons/search/dictionary')

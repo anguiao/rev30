@@ -4,6 +4,7 @@ import { Hono, type MiddlewareHandler } from 'hono'
 import { cors } from 'hono/cors'
 import type { Db } from '../../db'
 import type { AuthEnv } from '../../middleware/auth'
+import { BuiltinIconReaderBusyError } from './errors'
 import { createIconSearchRoutes } from './search/routes'
 import { createIconDataService } from './service'
 
@@ -31,6 +32,11 @@ function createIconDataRoutes(database: Db) {
   const service = createIconDataService(database)
 
   return new Hono()
+    .onError((error, c) => {
+      if (!(error instanceof BuiltinIconReaderBusyError)) throw error
+      c.header('cache-control', 'no-store')
+      return c.text('503', 503)
+    })
     .use('*', (c, next) => {
       c.header('cross-origin-resource-policy', 'cross-origin')
 

@@ -1,7 +1,7 @@
-import { lookupCollection, lookupCollections } from '@iconify/json'
+import { lookupCollections } from '@iconify/json'
 import type { IconifyJSON } from '@iconify/types'
-import { getIcons } from '@iconify/utils'
 import { createRequire as createPackageRequire } from 'node:module'
+import { readBuiltinIconData } from './builtin-reader'
 
 const packageRequire = createPackageRequire(import.meta.url)
 const iconPackage = packageRequire('@iconify/json/package.json') as { version: string }
@@ -64,18 +64,11 @@ export async function getBuiltinIconSubset(
     else uncachedNames.add(name)
   }
 
-  let iconSet: IconifyJSON | undefined
   if (uncachedNames.size > 0) {
     const collections = await loadIconCollections()
-    if (!collections[prefix]) return null
-    iconSet = await lookupCollection(prefix)
-    for (const name of uncachedNames) {
-      const subset = getIcons(iconSet, [name], true) ?? {
-        prefix,
-        icons: {},
-        aliases: {},
-        not_found: [name],
-      }
+    if (!Object.hasOwn(collections, prefix)) return null
+    const loaded = await readBuiltinIconData({ prefix, names: [...uncachedNames] })
+    for (const [name, subset] of loaded.subsets) {
       rememberBuiltinIconSubset(`${prefix}:${name}`, subset)
       subsets.set(name, subset)
     }
@@ -94,7 +87,7 @@ export async function getBuiltinIconSubset(
     prefix,
     icons,
     aliases,
-    ...copyIconSetDefaults(iconSet ?? subsets.values().next().value),
+    ...copyIconSetDefaults(subsets.values().next().value),
     ...(notFound.length > 0 ? { not_found: notFound } : {}),
   }
 }

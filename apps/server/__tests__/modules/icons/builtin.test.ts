@@ -30,6 +30,10 @@ vi.mock('@iconify/json', () => ({
   lookupCollection: mocks.lookupCollection,
   lookupCollections: mocks.lookupCollections,
 }))
+vi.mock(
+  '../../../src/modules/icons/builtin-reader',
+  () => import('../../helpers/builtin-icon-worker'),
+)
 
 describe('builtin icons', () => {
   beforeEach(() => {
@@ -110,5 +114,24 @@ describe('builtin icons', () => {
 
   it('returns null for missing collections', async () => {
     await expect(getBuiltinIconSubset('not-a-prefix', ['sun'])).resolves.toBeNull()
+  })
+
+  it('serves a cached icon while a different icon is waiting for the worker', async () => {
+    const cached = await getBuiltinIconSubset('lucide', ['moon'])
+    mocks.lookupCollection.mockClear()
+    let finishRead!: (collection: IconifyJSON) => void
+    mocks.lookupCollection.mockReturnValueOnce(
+      new Promise<IconifyJSON>((resolve) => {
+        finishRead = resolve
+      }),
+    )
+    const pending = getBuiltinIconSubset('lucide', ['another-icon'])
+    try {
+      await vi.waitFor(() => expect(mocks.lookupCollection).toHaveBeenCalledOnce())
+      expect(await getBuiltinIconSubset('lucide', ['moon'])).toEqual(cached)
+    } finally {
+      finishRead(lucideIconSet)
+    }
+    expect((await pending)?.not_found).toEqual(['another-icon'])
   })
 })

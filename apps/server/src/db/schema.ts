@@ -732,10 +732,11 @@ export const opsJobRuns = pgTable(
   ],
 )
 
-export const authLoginAttemptBuckets = pgTable(
-  'auth_login_attempt_buckets',
+export const authPasswordAttemptBuckets = pgTable(
+  'auth_password_attempt_buckets',
   {
-    username: text('username').primaryKey(),
+    operation: text('operation', { enum: ['login', 'password_change'] }).notNull(),
+    identifier: text('identifier').notNull(),
     failedCount: integer('failed_count').notNull(),
     windowStartedAt: timestamp('window_started_at', timestampOptions).notNull(),
     lastFailedAt: timestamp('last_failed_at', timestampOptions).notNull(),
@@ -743,8 +744,9 @@ export const authLoginAttemptBuckets = pgTable(
     ...mutableTimestamps(),
   },
   (table) => [
-    index('auth_login_attempt_buckets_locked_until_idx').on(table.lockedUntil),
-    index('auth_login_attempt_buckets_window_started_at_idx').on(table.windowStartedAt),
+    primaryKey({ columns: [table.operation, table.identifier] }),
+    index('auth_password_attempt_buckets_locked_until_idx').on(table.lockedUntil),
+    index('auth_password_attempt_buckets_window_started_at_idx').on(table.windowStartedAt),
   ],
 )
 

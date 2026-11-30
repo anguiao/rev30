@@ -1,7 +1,8 @@
-import { subMilliseconds } from '@rev30/utils'
+import { subMilliseconds, subSeconds } from '@rev30/utils'
 import { and, isNotNull, isNull, lte, or } from 'drizzle-orm'
 import type { Db } from '../../db'
-import { authLoginAttemptBuckets, authSessions } from '../../db/schema'
+import { authPasswordAttemptBuckets, authSessions } from '../../db/schema'
+import { readNumberConfigValue } from '../system/configs/values'
 
 export async function cleanupAuthSessions(
   database: Db,
@@ -22,22 +23,26 @@ export async function cleanupAuthSessions(
   return deleted.length
 }
 
-export async function cleanupAuthLoginAttemptBuckets(
+export async function cleanupAuthPasswordAttemptBuckets(
   database: Db,
   retentionMs: number,
 ): Promise<number> {
-  const cutoff = subMilliseconds(new Date(), retentionMs)
+  const now = new Date()
+  const cutoff = subMilliseconds(now, retentionMs)
+  const windowSeconds = await readNumberConfigValue(database, 'auth.loginFailureWindowSeconds')
+  const windowCutoff = subSeconds(now, windowSeconds)
   const deleted = await database
-    .delete(authLoginAttemptBuckets)
+    .delete(authPasswordAttemptBuckets)
     .where(
       or(
         and(
-          isNull(authLoginAttemptBuckets.lockedUntil),
-          lte(authLoginAttemptBuckets.windowStartedAt, cutoff),
+          isNull(authPasswordAttemptBuckets.lockedUntil),
+          lte(authPasswordAttemptBuckets.windowStartedAt, cutoff),
+          lte(authPasswordAttemptBuckets.windowStartedAt, windowCutoff),
         ),
         and(
-          isNotNull(authLoginAttemptBuckets.lockedUntil),
-          lte(authLoginAttemptBuckets.lockedUntil, cutoff),
+          isNotNull(authPasswordAttemptBuckets.lockedUntil),
+          lte(authPasswordAttemptBuckets.lockedUntil, cutoff),
         ),
       ),
     )

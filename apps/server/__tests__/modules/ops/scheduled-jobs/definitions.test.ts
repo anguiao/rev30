@@ -13,7 +13,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   cleanupAuthSessions: vi.fn(),
-  cleanupAuthLoginAttemptBuckets: vi.fn(),
+  cleanupAuthPasswordAttemptBuckets: vi.fn(),
   cleanupLoginLogs: vi.fn(),
   cleanupOperationLogs: vi.fn(),
   cleanupExpiredAttachmentUploadSessions: vi.fn(),
@@ -24,7 +24,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('../../../../src/modules/auth/cleanup', () => ({
   cleanupAuthSessions: mocks.cleanupAuthSessions,
-  cleanupAuthLoginAttemptBuckets: mocks.cleanupAuthLoginAttemptBuckets,
+  cleanupAuthPasswordAttemptBuckets: mocks.cleanupAuthPasswordAttemptBuckets,
 }))
 vi.mock('../../../../src/modules/ops/login-logs/cleanup', () => ({
   cleanupLoginLogs: mocks.cleanupLoginLogs,
@@ -64,7 +64,7 @@ describe('scheduled job definitions', () => {
 
   it('constructs exactly the eight shared handlers with strict public results', async () => {
     mocks.cleanupAuthSessions.mockResolvedValue(1)
-    mocks.cleanupAuthLoginAttemptBuckets.mockResolvedValue(2)
+    mocks.cleanupAuthPasswordAttemptBuckets.mockResolvedValue(2)
     mocks.cleanupLoginLogs.mockResolvedValue(3)
     mocks.cleanupOperationLogs.mockResolvedValue(4)
     mocks.cleanupExpiredAttachmentUploadSessions.mockResolvedValue({
@@ -87,7 +87,7 @@ describe('scheduled job definitions', () => {
     }
 
     expect(mocks.cleanupAuthSessions).toHaveBeenCalledExactlyOnceWith(database, 1)
-    expect(mocks.cleanupAuthLoginAttemptBuckets).toHaveBeenCalledExactlyOnceWith(database, 2)
+    expect(mocks.cleanupAuthPasswordAttemptBuckets).toHaveBeenCalledExactlyOnceWith(database, 2)
     expect(mocks.cleanupLoginLogs).toHaveBeenCalledExactlyOnceWith(database, 3)
     expect(mocks.cleanupOperationLogs).toHaveBeenCalledExactlyOnceWith(database, 4)
     expect(mocks.cleanupExpiredAttachmentUploadSessions).toHaveBeenCalledExactlyOnceWith(

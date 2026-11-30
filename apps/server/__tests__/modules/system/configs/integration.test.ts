@@ -73,7 +73,7 @@ describe('config routes', () => {
     expect(response.status).toBe(200)
     expect(body).toMatchObject({
       key: configKey,
-      name: '登录失败最大次数（次）',
+      name: '密码验证失败最大次数（次）',
       customValue: null,
       value: '5',
     })

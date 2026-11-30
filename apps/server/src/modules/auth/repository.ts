@@ -1,22 +1,15 @@
 import {
   LOGIN_FAILURE_REASON_ACCOUNT_DISABLED,
   LOGIN_FAILURE_REASON_INVALID_CREDENTIALS,
-  LOGIN_FAILURE_REASON_RATE_LIMITED,
+  type LoginFailureReason,
   LOGIN_LOG_RESULT_FAILURE,
   LOGIN_LOG_RESULT_SUCCESS,
   USER_STATUS_ENABLED,
   type AuthProfileUpdateInput,
 } from '@rev30/contracts'
-import { addSeconds, subSeconds } from '@rev30/utils'
-import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, eq, gt, isNull, lte } from 'drizzle-orm'
 import type { Db, DbReader } from '../../db'
-import {
-  authLoginAttemptBuckets,
-  authPasswordCredentials,
-  authSessions,
-  opsLoginLogs,
-  systemUsers,
-} from '../../db/schema'
+import { authPasswordCredentials, authSessions, opsLoginLogs, systemUsers } from '../../db/schema'
 import type { ClientIpSource } from '../../runtime/trusted-proxy'
 import { findDepartmentSummariesByUserId } from '../system/departments/repository'
 import { findRoleSummariesByUserId } from '../system/roles/repository'
@@ -34,18 +27,6 @@ export type AuthSessionRevocationReason =
   | 'admin_forced'
   | 'user_disabled'
   | 'user_deleted'
-type RecordLoginFailureInput = {
-  username: string
-  userId: string | null
-  failureReason:
-    | typeof LOGIN_FAILURE_REASON_INVALID_CREDENTIALS
-    | typeof LOGIN_FAILURE_REASON_ACCOUNT_DISABLED
-  metadata: AuthRequestMetadata
-  now: Date
-  maxAttempts: number
-  windowSeconds: number
-  lockSeconds: number
-}
 type SessionCreateInput = {
   id: string
   userId: string
@@ -123,14 +104,17 @@ export function createAuthRepository(database: Db) {
     findActiveUserById(id: string) {
       return findUserWithAccess(database, id)
     },
-    async findActiveUserCredentialById(userId: string) {
+    async findPasswordChangeAccount(userId: string, sessionId: string) {
+      // Check the session after taking the same user lock as a password reset.
       const [account] = await database
         .select({ user: systemUsers, credential: authPasswordCredentials })
         .from(systemUsers)
         .innerJoin(authPasswordCredentials, eq(authPasswordCredentials.userId, systemUsers.id))
         .where(and(eq(systemUsers.id, userId), isNull(systemUsers.deletedAt)))
         .limit(1)
-      if (!account) return undefined
+        .for('update', { of: systemUsers })
+      if (!account || !(await findValidSession(database, sessionId, userId, new Date())))
+        return undefined
       return {
         ...account,
         departments: await findDepartmentSummariesByUserId(database, account.user.id),
@@ -152,106 +136,23 @@ export function createAuthRepository(database: Db) {
         }
       })
     },
-    async findLoginAttemptBucketByUsername(username: string) {
-      const [bucket] = await database
-        .select()
-        .from(authLoginAttemptBuckets)
-        .where(eq(authLoginAttemptBuckets.username, username))
-        .limit(1)
-      return bucket
-    },
-    async recordRateLimitedLogin(username: string, metadata: AuthRequestMetadata, now: Date) {
+    async recordFailedLogin(input: {
+      username: string
+      userId: string | null
+      failureReason: LoginFailureReason
+      metadata: AuthRequestMetadata
+      now: Date
+    }) {
       await database.insert(opsLoginLogs).values({
-        username,
+        userId: input.userId,
+        username: input.username,
         result: LOGIN_LOG_RESULT_FAILURE,
-        failureReason: LOGIN_FAILURE_REASON_RATE_LIMITED,
-        requestId: metadata.requestId,
-        clientIp: metadata.clientIp,
-        clientIpSource: metadata.clientIpSource,
-        userAgent: metadata.userAgent,
-        createdAt: now,
-      })
-    },
-    async recordLoginFailureBucket(
-      input: Omit<RecordLoginFailureInput, 'userId' | 'failureReason' | 'metadata'>,
-    ) {
-      const windowCutoff = subSeconds(input.now, input.windowSeconds)
-      const lockUntil = addSeconds(input.now, input.lockSeconds)
-      const activeLock = sql`(${authLoginAttemptBuckets.lockedUntil} is not null and ${authLoginAttemptBuckets.lockedUntil} > ${input.now})`
-      const shouldReset = sql`((${authLoginAttemptBuckets.windowStartedAt} <= ${windowCutoff} and not ${activeLock}) or (${authLoginAttemptBuckets.lockedUntil} is not null and ${authLoginAttemptBuckets.lockedUntil} <= ${input.now}))`
-      const nextCount = sql<number>`case when ${activeLock} then ${authLoginAttemptBuckets.failedCount} when ${shouldReset} then 1 else ${authLoginAttemptBuckets.failedCount} + 1 end`
-      const [bucket] = await database
-        .insert(authLoginAttemptBuckets)
-        .values({
-          username: input.username,
-          failedCount: 1,
-          windowStartedAt: input.now,
-          lastFailedAt: input.now,
-          lockedUntil: input.maxAttempts <= 1 ? lockUntil : null,
-        })
-        .onConflictDoUpdate({
-          target: authLoginAttemptBuckets.username,
-          set: {
-            failedCount: nextCount,
-            windowStartedAt: sql<Date>`case when ${activeLock} then ${authLoginAttemptBuckets.windowStartedAt} when ${shouldReset} then ${input.now} else ${authLoginAttemptBuckets.windowStartedAt} end`,
-            lastFailedAt: input.now,
-            lockedUntil: sql<Date | null>`case when ${activeLock} then ${authLoginAttemptBuckets.lockedUntil} when ${nextCount} >= ${input.maxAttempts} then ${lockUntil}::timestamptz else null::timestamptz end`,
-            updatedAt: input.now,
-          },
-        })
-        .returning()
-      return bucket
-    },
-    async clearLoginAttemptBucket(username: string, now: Date) {
-      await database
-        .delete(authLoginAttemptBuckets)
-        .where(
-          and(
-            eq(authLoginAttemptBuckets.username, username),
-            or(
-              isNull(authLoginAttemptBuckets.lockedUntil),
-              lte(authLoginAttemptBuckets.lockedUntil, now),
-            ),
-          ),
-        )
-    },
-    async recordLoginFailure(input: RecordLoginFailureInput) {
-      await database.transaction(async (tx) => {
-        const windowCutoff = subSeconds(input.now, input.windowSeconds)
-        const lockUntil = addSeconds(input.now, input.lockSeconds)
-        const activeLock = sql`(${authLoginAttemptBuckets.lockedUntil} is not null and ${authLoginAttemptBuckets.lockedUntil} > ${input.now})`
-        const shouldReset = sql`((${authLoginAttemptBuckets.windowStartedAt} <= ${windowCutoff} and not ${activeLock}) or (${authLoginAttemptBuckets.lockedUntil} is not null and ${authLoginAttemptBuckets.lockedUntil} <= ${input.now}))`
-        const nextCount = sql<number>`case when ${activeLock} then ${authLoginAttemptBuckets.failedCount} when ${shouldReset} then 1 else ${authLoginAttemptBuckets.failedCount} + 1 end`
-        await tx
-          .insert(authLoginAttemptBuckets)
-          .values({
-            username: input.username,
-            failedCount: 1,
-            windowStartedAt: input.now,
-            lastFailedAt: input.now,
-            lockedUntil: input.maxAttempts <= 1 ? lockUntil : null,
-          })
-          .onConflictDoUpdate({
-            target: authLoginAttemptBuckets.username,
-            set: {
-              failedCount: nextCount,
-              windowStartedAt: sql<Date>`case when ${activeLock} then ${authLoginAttemptBuckets.windowStartedAt} when ${shouldReset} then ${input.now} else ${authLoginAttemptBuckets.windowStartedAt} end`,
-              lastFailedAt: input.now,
-              lockedUntil: sql<Date | null>`case when ${activeLock} then ${authLoginAttemptBuckets.lockedUntil} when ${nextCount} >= ${input.maxAttempts} then ${lockUntil}::timestamptz else null::timestamptz end`,
-              updatedAt: input.now,
-            },
-          })
-        await tx.insert(opsLoginLogs).values({
-          userId: input.userId,
-          username: input.username,
-          result: LOGIN_LOG_RESULT_FAILURE,
-          failureReason: input.failureReason,
-          requestId: input.metadata.requestId,
-          clientIp: input.metadata.clientIp,
-          clientIpSource: input.metadata.clientIpSource,
-          userAgent: input.metadata.userAgent,
-          createdAt: input.now,
-        })
+        failureReason: input.failureReason,
+        requestId: input.metadata.requestId,
+        clientIp: input.metadata.clientIp,
+        clientIpSource: input.metadata.clientIpSource,
+        userAgent: input.metadata.userAgent,
+        createdAt: input.now,
       })
     },
     async createLoginSession(
@@ -281,17 +182,6 @@ export function createAuthRepository(database: Db) {
           userAgent: input.metadata.userAgent,
           createdAt: input.now,
         })
-        await tx
-          .delete(authLoginAttemptBuckets)
-          .where(
-            and(
-              eq(authLoginAttemptBuckets.username, input.username),
-              or(
-                isNull(authLoginAttemptBuckets.lockedUntil),
-                lte(authLoginAttemptBuckets.lockedUntil, input.now),
-              ),
-            ),
-          )
         return LOGIN_LOG_RESULT_SUCCESS
       })
     },

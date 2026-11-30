@@ -18,6 +18,7 @@ import {
   systemUsers,
 } from '../../../db/schema'
 import type { UserAccess } from '../../auth/access'
+import { clearPasswordAttempts } from '../../auth/password-attempts'
 import {
   findDepartmentSummariesByUserIds,
   lockActiveDepartmentsByIds,
@@ -333,6 +334,8 @@ export function createUserRepository(database: Db) {
               updatedAt: now,
             },
           })
+
+        await clearPasswordAttempts(tx, { operation: 'password_change', identifier: id })
 
         await tx
           .update(authSessions)

@@ -26,6 +26,7 @@ import {
   AuthInvalidCurrentPasswordError,
   AuthInvalidRefreshTokenError,
   AuthLoginRateLimitedError,
+  AuthPasswordChangeRateLimitedError,
   AuthUnauthorizedError,
 } from './errors'
 import { createAuthService } from './service'
@@ -73,7 +74,10 @@ function authErrorResponse(error: unknown, c: Context) {
     )
   }
 
-  if (error instanceof AuthLoginRateLimitedError) {
+  if (
+    error instanceof AuthLoginRateLimitedError ||
+    error instanceof AuthPasswordChangeRateLimitedError
+  ) {
     return c.json({ message: error.message }, 429)
   }
 

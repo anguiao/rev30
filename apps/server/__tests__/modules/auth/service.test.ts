@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { USER_STATUS_DISABLED, USER_STATUS_ENABLED } from '@rev30/contracts'
+import { authPasswordAttemptBuckets } from '../../../src/db/schema'
+import { dbTest } from '../../fixtures/database'
 import type { AuthConfig } from '../../../src/modules/auth/config'
 import {
   AuthInvalidCredentialsError,
@@ -11,17 +13,15 @@ import { createAuthService } from '../../../src/modules/auth/service'
 import { createTokenPair } from '../../../src/modules/auth/tokens'
 
 const repository = vi.hoisted(() => ({
-  findLoginAttemptBucketByUsername: vi.fn(),
-  recordRateLimitedLogin: vi.fn(),
   findActiveUserCredentialByUsername: vi.fn(),
-  recordLoginFailure: vi.fn(),
+  recordFailedLogin: vi.fn(),
   createLoginSession: vi.fn(),
   findActiveUserById: vi.fn(),
   rotateSession: vi.fn(),
   findValidSessionUser: vi.fn(),
   touchSession: vi.fn(),
   revokeValidSession: vi.fn(),
-  findActiveUserCredentialById: vi.fn(),
+  findPasswordChangeAccount: vi.fn(),
   updatePasswordAndReplaceSession: vi.fn(),
 }))
 const access = vi.hoisted(() => ({ resolveUserAccess: vi.fn() }))
@@ -88,8 +88,7 @@ describe('auth service', () => {
     Object.values(repository).forEach((mock) => mock.mockReset())
     Object.values(access).forEach((mock) => mock.mockReset())
     Object.values(password).forEach((mock) => mock.mockReset())
-    repository.findLoginAttemptBucketByUsername.mockResolvedValue(undefined)
-    repository.recordLoginFailure.mockResolvedValue(undefined)
+    repository.recordFailedLogin.mockResolvedValue(undefined)
     repository.createLoginSession.mockResolvedValue('success')
     repository.rotateSession.mockResolvedValue({ id: sessionId })
     repository.revokeValidSession.mockResolvedValue({ id: sessionId })
@@ -99,53 +98,63 @@ describe('auth service', () => {
     password.hashPassword.mockResolvedValue('new-hash')
     access.resolveUserAccess.mockResolvedValue({ accessCodes: [], menus: [], isAdmin: false })
   })
-  it('logs a rate-limited attempt without looking up the user or changing the bucket', async () => {
-    repository.findLoginAttemptBucketByUsername.mockResolvedValue({
+  dbTest('logs a rate-limited attempt without checking the password', async ({ db }) => {
+    await db.insert(authPasswordAttemptBuckets).values({
+      operation: 'login',
+      identifier: 'ada',
+      failedCount: 5,
+      windowStartedAt: now,
+      lastFailedAt: now,
       lockedUntil: new Date(Date.now() + 60_000),
     })
-    repository.recordRateLimitedLogin.mockResolvedValue(undefined)
-    const service = createAuthService({} as never, config)
+    const service = createAuthService(db, config)
 
     await expect(
       service.login({ username: 'ada', password: 'secret-password' }, metadata),
     ).rejects.toBeInstanceOf(AuthLoginRateLimitedError)
     expect(repository.findActiveUserCredentialByUsername).not.toHaveBeenCalled()
-    expect(repository.recordLoginFailure).not.toHaveBeenCalled()
-    expect(repository.recordRateLimitedLogin).toHaveBeenCalledWith(
-      'ada',
-      metadata,
-      expect.any(Date),
+    expect(password.verifyPassword).not.toHaveBeenCalled()
+    expect(repository.recordFailedLogin).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        username: 'ada',
+        userId: null,
+        failureReason: 'rate_limited',
+        metadata,
+      }),
     )
   })
 
-  it.each([
+  dbTest.for([
     ['unknown account', undefined, 'invalid_credentials', null],
     ['disabled account', account(USER_STATUS_DISABLED), 'account_disabled', userId],
   ])(
     'classifies %s without exposing the internal reason',
-    async (_name, row, reason, loggedUserId) => {
+    async ([_name, row, reason, loggedUserId], { db }) => {
       repository.findActiveUserCredentialByUsername.mockResolvedValue(row)
-      const service = createAuthService({} as never, config)
+      const service = createAuthService(db, config)
       await expect(
         service.login({ username: 'ada', password: 'wrong' }, metadata),
       ).rejects.toBeInstanceOf(AuthInvalidCredentialsError)
-      expect(repository.recordLoginFailure).toHaveBeenCalledWith(
+      expect(repository.recordFailedLogin).toHaveBeenCalledWith(
         expect.objectContaining({ failureReason: reason, userId: loggedUserId, metadata }),
       )
     },
   )
 
-  it('does not return signed tokens when the success transaction rejects the credential snapshot', async () => {
-    repository.findActiveUserCredentialByUsername.mockResolvedValue(account())
-    repository.createLoginSession.mockResolvedValue('invalid_credentials')
-    const service = createAuthService({} as never, config)
-    await expect(
-      service.login({ username: 'ada', password: 'secret' }, metadata),
-    ).rejects.toBeInstanceOf(AuthInvalidCredentialsError)
-    expect(repository.recordLoginFailure).toHaveBeenCalledWith(
-      expect.objectContaining({ failureReason: 'invalid_credentials' }),
-    )
-  })
+  dbTest(
+    'does not return signed tokens when the success transaction rejects the credential snapshot',
+    async ({ db }) => {
+      repository.findActiveUserCredentialByUsername.mockResolvedValue(account())
+      repository.createLoginSession.mockResolvedValue('invalid_credentials')
+      const service = createAuthService(db, config)
+      await expect(
+        service.login({ username: 'ada', password: 'secret' }, metadata),
+      ).rejects.toBeInstanceOf(AuthInvalidCredentialsError)
+      expect(repository.recordFailedLogin).toHaveBeenCalledWith(
+        expect.objectContaining({ failureReason: 'invalid_credentials' }),
+      )
+    },
+  )
 
   it('rejects a refresh bearer bound to another session without rotating', async () => {
     const refresh = await createTokenPair(userId, sessionId, config)
@@ -228,22 +237,25 @@ describe('auth service', () => {
     )
   })
 
-  it('passes the verified credential snapshot and current session into password replacement', async () => {
-    repository.findActiveUserCredentialById.mockResolvedValue(account())
-    const service = createAuthService({} as never, config)
-    await service.updatePassword(
-      userId,
-      sessionId,
-      { currentPassword: 'old', newPassword: 'new-password' },
-      metadata,
-    )
-    expect(repository.updatePasswordAndReplaceSession).toHaveBeenCalledWith(
-      expect.objectContaining({
+  dbTest(
+    'passes the verified credential snapshot and current session into password replacement',
+    async ({ db }) => {
+      repository.findPasswordChangeAccount.mockResolvedValue(account())
+      const service = createAuthService(db, config)
+      await service.updatePassword(
         userId,
-        currentSessionId: sessionId,
-        credentialHash: 'old-hash',
-        passwordHash: 'new-hash',
-      }),
-    )
-  })
+        sessionId,
+        { currentPassword: 'old', newPassword: 'new-password' },
+        metadata,
+      )
+      expect(repository.updatePasswordAndReplaceSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId,
+          currentSessionId: sessionId,
+          credentialHash: 'old-hash',
+          passwordHash: 'new-hash',
+        }),
+      )
+    },
+  )
 })

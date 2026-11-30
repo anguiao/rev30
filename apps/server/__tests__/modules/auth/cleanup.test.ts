@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, vi } from 'vitest'
 import { eq } from 'drizzle-orm'
-import { authLoginAttemptBuckets, authSessions } from '../../../src/db/schema'
+import { authPasswordAttemptBuckets, authSessions } from '../../../src/db/schema'
 import {
-  cleanupAuthLoginAttemptBuckets,
+  cleanupAuthPasswordAttemptBuckets,
   cleanupAuthSessions,
 } from '../../../src/modules/auth/cleanup'
 import { dbTest } from '../../fixtures/database'
@@ -98,52 +98,71 @@ describe('auth cleanup', () => {
     },
   )
 
-  dbTest('removes login attempt buckets outside the retention window', async ({ db: database }) => {
+  dbTest(
+    'removes password attempt buckets outside the retention window',
+    async ({ db: database }) => {
+      const now = new Date()
+
+      await database.insert(authPasswordAttemptBuckets).values([
+        {
+          operation: 'login',
+          identifier: 'expired-open-window',
+          failedCount: 1,
+          windowStartedAt: new Date(now.getTime() - 25 * hourMs),
+          lastFailedAt: new Date(now.getTime() - 25 * hourMs),
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          operation: 'password_change',
+          identifier: 'expired-lock',
+          failedCount: 5,
+          windowStartedAt: new Date(now.getTime() - 48 * hourMs),
+          lastFailedAt: new Date(now.getTime() - 48 * hourMs),
+          lockedUntil: new Date(now.getTime() - 25 * hourMs),
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          operation: 'login',
+          identifier: 'recent-open-window',
+          failedCount: 1,
+          windowStartedAt: new Date(now.getTime() - hourMs),
+          lastFailedAt: new Date(now.getTime() - hourMs),
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          operation: 'password_change',
+          identifier: 'recent-lock',
+          failedCount: 5,
+          windowStartedAt: new Date(now.getTime() - 2 * hourMs),
+          lastFailedAt: new Date(now.getTime() - 2 * hourMs),
+          lockedUntil: new Date(now.getTime() - hourMs),
+          createdAt: now,
+          updatedAt: now,
+        },
+      ])
+
+      await expect(cleanupAuthPasswordAttemptBuckets(database, 24 * hourMs)).resolves.toBe(2)
+      await expect(
+        database
+          .select({ identifier: authPasswordAttemptBuckets.identifier })
+          .from(authPasswordAttemptBuckets)
+          .orderBy(authPasswordAttemptBuckets.identifier),
+      ).resolves.toEqual([{ identifier: 'recent-lock' }, { identifier: 'recent-open-window' }])
+    },
+  )
+
+  dbTest('keeps active counting windows even with zero retention', async ({ db }) => {
     const now = new Date()
-
-    await database.insert(authLoginAttemptBuckets).values([
-      {
-        username: 'expired-open-window',
-        failedCount: 1,
-        windowStartedAt: new Date(now.getTime() - 25 * hourMs),
-        lastFailedAt: new Date(now.getTime() - 25 * hourMs),
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        username: 'expired-lock',
-        failedCount: 5,
-        windowStartedAt: new Date(now.getTime() - 48 * hourMs),
-        lastFailedAt: new Date(now.getTime() - 48 * hourMs),
-        lockedUntil: new Date(now.getTime() - 25 * hourMs),
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        username: 'recent-open-window',
-        failedCount: 1,
-        windowStartedAt: new Date(now.getTime() - hourMs),
-        lastFailedAt: new Date(now.getTime() - hourMs),
-        createdAt: now,
-        updatedAt: now,
-      },
-      {
-        username: 'recent-lock',
-        failedCount: 5,
-        windowStartedAt: new Date(now.getTime() - 2 * hourMs),
-        lastFailedAt: new Date(now.getTime() - 2 * hourMs),
-        lockedUntil: new Date(now.getTime() - hourMs),
-        createdAt: now,
-        updatedAt: now,
-      },
-    ])
-
-    await expect(cleanupAuthLoginAttemptBuckets(database, 24 * hourMs)).resolves.toBe(2)
-    await expect(
-      database
-        .select({ username: authLoginAttemptBuckets.username })
-        .from(authLoginAttemptBuckets)
-        .orderBy(authLoginAttemptBuckets.username),
-    ).resolves.toEqual([{ username: 'recent-lock' }, { username: 'recent-open-window' }])
+    await db.insert(authPasswordAttemptBuckets).values({
+      operation: 'password_change',
+      identifier: 'reader',
+      failedCount: 1,
+      windowStartedAt: now,
+      lastFailedAt: now,
+    })
+    await expect(cleanupAuthPasswordAttemptBuckets(db, 0)).resolves.toBe(0)
   })
 })

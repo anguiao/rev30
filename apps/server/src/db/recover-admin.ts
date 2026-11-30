@@ -9,6 +9,7 @@ import { and, eq, isNull } from 'drizzle-orm'
 import { hostname, userInfo } from 'node:os'
 import { createInterface } from 'node:readline/promises'
 import { createDb, type Db } from '.'
+import { clearPasswordAttempts } from '../modules/auth/password-attempts'
 import { generateTemporaryPassword, hashPassword } from '../modules/auth/password'
 import { createLogger } from '../runtime/logger'
 import {
@@ -61,6 +62,8 @@ export async function recoverAdminPassword(database: Db, username: string) {
         target: authPasswordCredentials.userId,
         set: { passwordHash, mustChangePassword: true, updatedAt: now },
       })
+
+    await clearPasswordAttempts(tx, { operation: 'password_change', identifier: user.id })
 
     await tx
       .update(authSessions)

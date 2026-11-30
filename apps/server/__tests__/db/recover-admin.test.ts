@@ -7,6 +7,7 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import { recoverAdminFromCli, recoverAdminPassword } from '../../src/db/recover-admin'
 import {
   authPasswordCredentials,
+  authPasswordAttemptBuckets,
   authSessions,
   systemRoles,
   systemUserRoles,
@@ -106,6 +107,14 @@ describe('recover admin password', () => {
         { username: otherUser.username, password: originalPassword },
         metadata,
       )
+      await db.insert(authPasswordAttemptBuckets).values({
+        operation: 'password_change',
+        identifier: user.id,
+        failedCount: 5,
+        windowStartedAt: new Date(),
+        lastFailedAt: new Date(),
+        lockedUntil: new Date(Date.now() + 60_000),
+      })
       const before = await readRecoveryState(db)
 
       const result = await recoverAdminPassword(db, user.username)

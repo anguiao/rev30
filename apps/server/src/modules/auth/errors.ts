@@ -14,6 +14,13 @@ export class AuthLoginRateLimitedError extends Error {
   }
 }
 
+export class AuthPasswordChangeRateLimitedError extends Error {
+  constructor() {
+    super('当前密码错误次数过多，请稍后再试')
+    this.name = 'AuthPasswordChangeRateLimitedError'
+  }
+}
+
 export class AuthInvalidRefreshTokenError extends Error {
   constructor() {
     super('刷新令牌无效')

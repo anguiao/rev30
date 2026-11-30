@@ -19,6 +19,7 @@ import {
 import {
   attachments,
   authPasswordCredentials,
+  authPasswordAttemptBuckets,
   authSessions,
   systemRoleResources,
   systemRoles,
@@ -455,11 +456,21 @@ describe('user routes', () => {
         updatedAt: new Date('2026-05-08T00:00:00.000Z'),
       })
 
+      await database.insert(authPasswordAttemptBuckets).values({
+        operation: 'password_change',
+        identifier: userId,
+        failedCount: 5,
+        windowStartedAt: new Date(),
+        lastFailedAt: new Date(),
+        lockedUntil: new Date(Date.now() + 60_000),
+      })
+
       const response = await app.request(`/api/system/users/${userId}/password/reset`, {
         method: 'POST',
       })
       const body = (await response.json()) as UserResetPasswordResponse
 
+      expect(await database.select().from(authPasswordAttemptBuckets)).toEqual([])
       expect(response.status).toBe(200)
       expect(body).toMatchObject({ userId })
       expect(body.temporaryPassword).toEqual(expect.any(String))

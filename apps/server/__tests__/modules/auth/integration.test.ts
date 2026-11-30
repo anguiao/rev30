@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { assert, describe, expect, vi } from 'vitest'
-import { eq } from 'drizzle-orm'
+import { assert, describe, expect, onTestFinished, vi } from 'vitest'
+import { eq, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { sign, verify } from 'hono/jwt'
 import {
@@ -22,7 +22,7 @@ import {
   attachments,
   authPasswordCredentials,
   authSessions,
-  authLoginAttemptBuckets,
+  authPasswordAttemptBuckets,
   opsLoginLogs,
   systemDepartments,
   systemConfigOverrides,
@@ -48,7 +48,6 @@ import { verifyAttachmentAccessToken } from '../../../src/modules/attachments/ac
 
 type AuthLoginResult = AuthLoginResponse | ErrorResponse
 
-type TestTransaction = Parameters<Parameters<TestDatabase['transaction']>[0]>[0]
 type FixturePassword = 'old-password' | 'secret-password'
 type AccountInput = {
   username?: string
@@ -164,53 +163,6 @@ async function login(app: ReturnType<typeof createTestApp>, body: Partial<AuthLo
     refreshToken: getRefreshTokenCookie(response),
     response,
   }
-}
-
-function createTestAppWithRefreshRevokeFailure(database: TestDatabase) {
-  return createTestApp(
-    new Proxy(database, {
-      get(target, property, receiver) {
-        if (property === 'transaction') {
-          return async (callback: (tx: TestTransaction) => Promise<unknown>) =>
-            target.transaction(async (tx) =>
-              callback(
-                new Proxy(tx, {
-                  get(txTarget, txProperty, txReceiver) {
-                    if (txProperty === 'update') {
-                      return (table: unknown) => {
-                        if (table === authSessions) {
-                          return {
-                            set() {
-                              return {
-                                where: () => ({
-                                  returning: async () => {
-                                    throw new Error('revoke failed')
-                                  },
-                                }),
-                              }
-                            },
-                          }
-                        }
-
-                        return txTarget.update(table as never)
-                      }
-                    }
-
-                    const value = Reflect.get(txTarget, txProperty, txReceiver)
-
-                    return typeof value === 'function' ? value.bind(txTarget) : value
-                  },
-                }) as TestTransaction,
-              ),
-            )
-        }
-
-        const value = Reflect.get(target, property, receiver)
-
-        return typeof value === 'function' ? value.bind(target) : value
-      },
-    }) as TestDatabase,
-  )
 }
 
 describe('auth routes', () => {
@@ -364,8 +316,8 @@ describe('auth routes', () => {
 
       const failedBuckets = await database
         .select()
-        .from(authLoginAttemptBuckets)
-        .where(eq(authLoginAttemptBuckets.username, 'clear-bucket-login-user'))
+        .from(authPasswordAttemptBuckets)
+        .where(eq(authPasswordAttemptBuckets.identifier, 'clear-bucket-login-user'))
 
       expect(failedBuckets).toHaveLength(1)
 
@@ -379,8 +331,8 @@ describe('auth routes', () => {
 
       const clearedBuckets = await database
         .select()
-        .from(authLoginAttemptBuckets)
-        .where(eq(authLoginAttemptBuckets.username, 'clear-bucket-login-user'))
+        .from(authPasswordAttemptBuckets)
+        .where(eq(authPasswordAttemptBuckets.identifier, 'clear-bucket-login-user'))
 
       expect(clearedBuckets).toHaveLength(0)
 
@@ -396,8 +348,8 @@ describe('auth routes', () => {
       expect(unaffected.response.status).toBe(200)
 
       await database
-        .delete(authLoginAttemptBuckets)
-        .where(eq(authLoginAttemptBuckets.username, 'rate-limit-user'))
+        .delete(authPasswordAttemptBuckets)
+        .where(eq(authPasswordAttemptBuckets.identifier, 'rate-limit-user'))
 
       const recovered = await login(app, {
         username: 'rate-limit-user',
@@ -409,8 +361,8 @@ describe('auth routes', () => {
 
       const remainingBuckets = await database
         .select()
-        .from(authLoginAttemptBuckets)
-        .where(eq(authLoginAttemptBuckets.username, 'rate-limit-user'))
+        .from(authPasswordAttemptBuckets)
+        .where(eq(authPasswordAttemptBuckets.identifier, 'rate-limit-user'))
 
       expect(remainingBuckets).toHaveLength(0)
     },
@@ -448,6 +400,65 @@ describe('auth routes', () => {
 
       expect(locked.response.status).toBe(429)
       expect(locked.body).toEqual({ message: '登录失败次数过多，请稍后再试' })
+    },
+  )
+
+  dbTest(
+    'shares the password-change limit across sessions independently of login',
+    async ({ db }) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      onTestFinished(() => {
+        vi.useRealTimers()
+      })
+      const app = createTestApp(db)
+      const registered = await createLoggedInAccount(app, db)
+      const second = await login(app, {
+        username: registered.user.username,
+        password: 'secret-password',
+      })
+      assert('accessToken' in second.body)
+      await db.insert(systemConfigOverrides).values([
+        { key: 'auth.loginFailureMaxAttempts', value: '2' },
+        { key: 'auth.loginFailureLockSeconds', value: '5' },
+      ])
+      const change = (accessToken: string, currentPassword: string) =>
+        app.request('/api/auth/me/password', {
+          method: 'PATCH',
+          headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ currentPassword, newPassword: 'new-password' }),
+        })
+
+      const firstError = await change(registered.body.accessToken, 'mistyped')
+      expect(firstError.status).toBe(400)
+      expect(await firstError.json()).toEqual({ field: 'currentPassword', message: '当前密码错误' })
+      expect((await change(second.body.accessToken, 'mistyped')).status).toBe(400)
+      const stillCanLogin = await login(app, {
+        username: registered.user.username,
+        password: 'secret-password',
+      })
+      expect(stillCanLogin.response.status).toBe(200)
+      const limited = await change(registered.body.accessToken, 'secret-password')
+      expect(limited.status).toBe(429)
+      expect(limited.headers.get('set-cookie')).toBeNull()
+      expect(await limited.json()).toEqual({ message: '当前密码错误次数过多，请稍后再试' })
+      expect(await db.select({ result: opsLoginLogs.result }).from(opsLoginLogs)).toEqual([
+        { result: 'success' },
+        { result: 'success' },
+        { result: 'success' },
+      ])
+
+      const loginLimit = {
+        operation: 'login' as const,
+        identifier: registered.user.username,
+        failedCount: 2,
+        windowStartedAt: new Date(),
+        lastFailedAt: new Date(),
+        lockedUntil: new Date(Date.now() + 60_000),
+      }
+      await db.insert(authPasswordAttemptBuckets).values(loginLimit)
+      vi.setSystemTime(Date.now() + 6000)
+      expect((await change(second.body.accessToken, 'secret-password')).status).toBe(200)
+      expect(await db.select().from(authPasswordAttemptBuckets)).toMatchObject([loginLimit])
     },
   )
 
@@ -1149,7 +1160,10 @@ describe('auth routes', () => {
           .set({ mustChangePassword: true })
           .where(eq(authPasswordCredentials.userId, registered.body.user.id))
 
-        const app = createTestAppWithRefreshRevokeFailure(database)
+        await database.execute(
+          sql`alter table auth_sessions add check (revocation_reason is distinct from 'password_changed')`,
+        )
+        const app = setupApp
         const response = await app.request('/api/auth/me/password', {
           method: 'PATCH',
           body: JSON.stringify({

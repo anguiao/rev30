@@ -2,30 +2,29 @@ import { randomUUID } from 'node:crypto'
 import {
   LOGIN_FAILURE_REASON_ACCOUNT_DISABLED,
   LOGIN_FAILURE_REASON_INVALID_CREDENTIALS,
+  LOGIN_FAILURE_REASON_RATE_LIMITED,
   LOGIN_LOG_RESULT_SUCCESS,
   USER_STATUS_ENABLED,
   type AuthLoginInput,
   type AuthPasswordUpdateInput,
   type AuthProfileUpdateInput,
+  type LoginFailureReason,
 } from '@rev30/contracts'
 import { subSeconds } from '@rev30/utils'
 import type { Db } from '../../db'
 import { createAttachmentAccessToken } from '../attachments/access-token'
 import { toUserConflictError, toUserInvalidAvatarError } from '../system/users/errors'
 import { toUser } from '../system/users/mapper'
-import { readNumberConfigValue } from '../system/configs/values'
 import { createUserAccessService } from './access'
 import type { AuthConfig } from './config'
 import {
   AuthAccessTokenExpiredError,
   AuthInvalidAccessTokenError,
-  AuthInvalidCredentialsError,
-  AuthInvalidCurrentPasswordError,
   AuthInvalidRefreshTokenError,
-  AuthLoginRateLimitedError,
   AuthUnauthorizedError,
 } from './errors'
 import { hashPassword, verifyPassword } from './password'
+import { withPasswordAttempt } from './password-attempts'
 import { createAuthRepository, type AuthRequestMetadata } from './repository'
 import {
   createTokenPair,
@@ -57,26 +56,6 @@ async function withUserWriteConstraints<T>(operation: () => Promise<T>) {
   }
 }
 
-function isLoginAttemptLocked(bucket: { lockedUntil: Date | null } | undefined, now: Date) {
-  return (
-    bucket?.lockedUntil !== null && bucket?.lockedUntil !== undefined && bucket.lockedUntil > now
-  )
-}
-
-async function readLoginFailureConfig(database: Db) {
-  const [maxAttempts, windowSeconds, lockSeconds] = await Promise.all([
-    readNumberConfigValue(database, 'auth.loginFailureMaxAttempts'),
-    readNumberConfigValue(database, 'auth.loginFailureWindowSeconds'),
-    readNumberConfigValue(database, 'auth.loginFailureLockSeconds'),
-  ])
-
-  return {
-    maxAttempts,
-    windowSeconds,
-    lockSeconds,
-  }
-}
-
 export function createAuthService(database: Db, config: AuthConfig) {
   const repository = createAuthRepository(database)
   const accessService = createUserAccessService(database)
@@ -92,81 +71,75 @@ export function createAuthService(database: Db, config: AuthConfig) {
     return { ...pair, attachmentAccessToken }
   }
 
-  async function recordOrdinaryFailure(
-    input: AuthLoginInput,
-    metadata: AuthRequestMetadata,
-    userId: string | null,
-    reason:
-      | typeof LOGIN_FAILURE_REASON_INVALID_CREDENTIALS
-      | typeof LOGIN_FAILURE_REASON_ACCOUNT_DISABLED,
-    now: Date,
-  ) {
-    const limits = await readLoginFailureConfig(database)
-    await repository.recordLoginFailure({
-      username: input.username,
-      userId,
-      failureReason: reason,
-      metadata,
-      now,
-      ...limits,
-    })
-  }
-
   return {
     async login(input: AuthLoginInput, metadata: AuthRequestMetadata) {
-      const attemptedAt = new Date()
-      const bucket = await repository.findLoginAttemptBucketByUsername(input.username)
+      const recordFailure = (
+        tx: Db,
+        userId: string | null,
+        failureReason: LoginFailureReason,
+        now: Date,
+      ) =>
+        createAuthRepository(tx).recordFailedLogin({
+          username: input.username,
+          userId,
+          failureReason,
+          metadata,
+          now,
+        })
 
-      if (isLoginAttemptLocked(bucket, attemptedAt)) {
-        await repository.recordRateLimitedLogin(input.username, metadata, attemptedAt)
-        throw new AuthLoginRateLimitedError()
-      }
+      return withPasswordAttempt(
+        database,
+        { operation: 'login', identifier: input.username },
+        async (tx, attemptedAt) => {
+          const auth = createAuthRepository(tx)
+          const account = await auth.findActiveUserCredentialByUsername(input.username)
+          const passwordHash = account?.credential.passwordHash ?? dummyPasswordHash
+          const passwordMatches = await verifyPassword(input.password, passwordHash)
 
-      const account = await repository.findActiveUserCredentialByUsername(input.username)
-      const passwordHash = account?.credential.passwordHash ?? dummyPasswordHash
-      const passwordMatches = await verifyPassword(input.password, passwordHash)
+          if (!account || !passwordMatches || account.user.status !== USER_STATUS_ENABLED) {
+            const reason =
+              account && account.user.status !== USER_STATUS_ENABLED
+                ? LOGIN_FAILURE_REASON_ACCOUNT_DISABLED
+                : LOGIN_FAILURE_REASON_INVALID_CREDENTIALS
+            await recordFailure(tx, account?.user.id ?? null, reason, attemptedAt)
+            return undefined
+          }
 
-      if (!account || !passwordMatches || account.user.status !== USER_STATUS_ENABLED) {
-        const reason =
-          account && account.user.status !== USER_STATUS_ENABLED
-            ? LOGIN_FAILURE_REASON_ACCOUNT_DISABLED
-            : LOGIN_FAILURE_REASON_INVALID_CREDENTIALS
-        await recordOrdinaryFailure(input, metadata, account?.user.id ?? null, reason, attemptedAt)
-        throw new AuthInvalidCredentialsError()
-      }
+          const user = toUser(account.user, account.departments, account.roles)
+          const access = await createUserAccessService(tx).resolveUserAccess(user.id)
+          const sessionId = randomUUID()
+          const sessionCreatedAt = new Date()
+          const tokens = await createTokens(user.id, sessionId, sessionCreatedAt)
+          const result = await auth.createLoginSession({
+            id: sessionId,
+            userId: user.id,
+            username: input.username,
+            credentialHash: account.credential.passwordHash,
+            refreshTokenHash: tokens.refreshTokenHash,
+            expiresAt: tokens.refreshExpiresAt,
+            metadata,
+            now: sessionCreatedAt,
+          })
 
-      const user = toUser(account.user, account.departments, account.roles)
-      const access = await accessService.resolveUserAccess(user.id)
-      const sessionId = randomUUID()
-      const sessionCreatedAt = new Date()
-      const tokens = await createTokens(user.id, sessionId, sessionCreatedAt)
-      const result = await repository.createLoginSession({
-        id: sessionId,
-        userId: user.id,
-        username: input.username,
-        credentialHash: account.credential.passwordHash,
-        refreshTokenHash: tokens.refreshTokenHash,
-        expiresAt: tokens.refreshExpiresAt,
-        metadata,
-        now: sessionCreatedAt,
-      })
+          if (result !== LOGIN_LOG_RESULT_SUCCESS) {
+            await recordFailure(tx, user.id, result, new Date())
+            return undefined
+          }
 
-      if (result !== LOGIN_LOG_RESULT_SUCCESS) {
-        await recordOrdinaryFailure(input, metadata, user.id, result, new Date())
-        throw new AuthInvalidCredentialsError()
-      }
-
-      return {
-        accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken,
-        attachmentAccessToken: tokens.attachmentAccessToken,
-        tokenType: 'Bearer' as const,
-        expiresIn: tokens.accessExpiresIn,
-        user,
-        mustChangePassword: account.credential.mustChangePassword,
-        accessCodes: access.accessCodes,
-        menus: access.menus,
-      }
+          return {
+            accessToken: tokens.accessToken,
+            refreshToken: tokens.refreshToken,
+            attachmentAccessToken: tokens.attachmentAccessToken,
+            tokenType: 'Bearer' as const,
+            expiresIn: tokens.accessExpiresIn,
+            user,
+            mustChangePassword: account.credential.mustChangePassword,
+            accessCodes: access.accessCodes,
+            menus: access.menus,
+          }
+        },
+        (tx, now) => recordFailure(tx, null, LOGIN_FAILURE_REASON_RATE_LIMITED, now),
+      )
     },
 
     async refresh(refreshToken: string | undefined, accessToken?: string) {
@@ -341,56 +314,63 @@ export function createAuthService(database: Db, config: AuthConfig) {
       input: AuthPasswordUpdateInput,
       metadata: AuthRequestMetadata,
     ) {
-      const account = await repository.findActiveUserCredentialById(userId)
+      return withPasswordAttempt(
+        database,
+        { operation: 'password_change', identifier: userId },
+        async (tx) => {
+          const auth = createAuthRepository(tx)
+          const account = await auth.findPasswordChangeAccount(userId, currentSessionId)
 
-      if (!account || account.user.status !== USER_STATUS_ENABLED) {
-        throw new AuthUnauthorizedError()
-      }
+          if (!account || account.user.status !== USER_STATUS_ENABLED) {
+            throw new AuthUnauthorizedError()
+          }
 
-      const passwordMatches = await verifyPassword(
-        input.currentPassword,
-        account.credential.passwordHash,
-      )
+          const passwordMatches = await verifyPassword(
+            input.currentPassword,
+            account.credential.passwordHash,
+          )
 
-      if (!passwordMatches) {
-        throw new AuthInvalidCurrentPasswordError()
-      }
+          if (!passwordMatches) {
+            return undefined
+          }
 
-      const user = toUser(account.user, account.departments, account.roles)
-      const access = await accessService.resolveUserAccess(user.id)
-      const passwordHash = await hashPassword(input.newPassword)
-      const now = new Date()
-      const sessionId = randomUUID()
-      const tokens = await createTokens(userId, sessionId, now)
-      const updated = await repository.updatePasswordAndReplaceSession({
-        userId,
-        currentSessionId,
-        credentialHash: account.credential.passwordHash,
-        passwordHash,
-        newSession: {
-          id: sessionId,
-          userId,
-          refreshTokenHash: tokens.refreshTokenHash,
-          expiresAt: tokens.refreshExpiresAt,
-          metadata,
-          now,
+          const user = toUser(account.user, account.departments, account.roles)
+          const access = await createUserAccessService(tx).resolveUserAccess(user.id)
+          const passwordHash = await hashPassword(input.newPassword)
+          const now = new Date()
+          const sessionId = randomUUID()
+          const tokens = await createTokens(userId, sessionId, now)
+          const updated = await auth.updatePasswordAndReplaceSession({
+            userId,
+            currentSessionId,
+            credentialHash: account.credential.passwordHash,
+            passwordHash,
+            newSession: {
+              id: sessionId,
+              userId,
+              refreshTokenHash: tokens.refreshTokenHash,
+              expiresAt: tokens.refreshExpiresAt,
+              metadata,
+              now,
+            },
+          })
+
+          if (!updated) {
+            throw new AuthUnauthorizedError()
+          }
+
+          return {
+            accessToken: tokens.accessToken,
+            refreshToken: tokens.refreshToken,
+            attachmentAccessToken: tokens.attachmentAccessToken,
+            tokenType: 'Bearer' as const,
+            expiresIn: tokens.accessExpiresIn,
+            user,
+            accessCodes: access.accessCodes,
+            menus: access.menus,
+          }
         },
-      })
-
-      if (!updated) {
-        throw new AuthUnauthorizedError()
-      }
-
-      return {
-        accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken,
-        attachmentAccessToken: tokens.attachmentAccessToken,
-        tokenType: 'Bearer' as const,
-        expiresIn: tokens.accessExpiresIn,
-        user,
-        accessCodes: access.accessCodes,
-        menus: access.menus,
-      }
+      )
     },
   }
 }

@@ -6,7 +6,7 @@ import {
 } from '../../attachments/cleanup'
 import { AttachmentStorageListError } from '../../attachments/errors'
 import type { AttachmentStorage } from '../../attachments/storage'
-import { cleanupAuthLoginAttemptBuckets, cleanupAuthSessions } from '../../auth/cleanup'
+import { cleanupAuthPasswordAttemptBuckets, cleanupAuthSessions } from '../../auth/cleanup'
 import { cleanupLoginLogs } from '../login-logs/cleanup'
 import { cleanupOperationLogs } from '../operation-logs/cleanup'
 import { cleanupScheduledJobRuns } from './cleanup'
@@ -79,11 +79,11 @@ export function createScheduledJobDefinitions(
     },
     {
       key: SCHEDULED_JOB_TASK_KEY_AUTH_LOGIN_ATTEMPT_CLEANUP,
-      name: '登录尝试桶清理',
-      description: '清理超过保留期的登录限流桶',
+      name: '密码验证失败记录清理',
+      description: '清理登录和修改密码时已过期的限流记录',
       run: ({ signal }) =>
         runDatabaseCleanup(signal, () =>
-          cleanupAuthLoginAttemptBuckets(database, retention.loginAttemptRetentionMs),
+          cleanupAuthPasswordAttemptBuckets(database, retention.loginAttemptRetentionMs),
         ),
     },
     {

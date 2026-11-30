@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useMutation, useQuery, useQueryCache } from '@pinia/colada'
 import { useForm } from '@tanstack/vue-form'
-import { pick } from 'lodash-es'
+import { omit, pick } from 'lodash-es'
 import {
   NAlert,
   NButton,
@@ -110,10 +110,14 @@ const form = useForm({
   },
   onSubmit({ value }) {
     const roleId = props.roleId
+    const initialResourceIds = new Set(form.options.defaultValues?.resourceIds)
+    const resourcesChanged =
+      value.resourceIds.length !== initialResourceIds.size ||
+      value.resourceIds.some((id) => !initialResourceIds.has(id))
 
     formError.value = null
 
-    saveRoleMutation.mutate({ roleId, value })
+    saveRoleMutation.mutate({ roleId, value, resourcesChanged })
   },
 })
 
@@ -123,10 +127,22 @@ const { isLoading: isSaving, ...saveRoleMutation } = useMutation({
       sessionId: drawerSessionId.value,
     }
   },
-  mutation: ({ roleId, value }: { roleId: string | null; value: RoleFormInput }) =>
-    roleId === null
-      ? createRole(roleCreateSchema.parse(value))
-      : updateRole(roleId, roleUpdateSchema.parse(value)),
+  mutation: ({
+    roleId,
+    value,
+    resourcesChanged,
+  }: {
+    roleId: string | null
+    value: RoleFormInput
+    resourcesChanged: boolean
+  }) => {
+    if (roleId === null) {
+      return createRole(roleCreateSchema.parse(value))
+    }
+
+    const input = resourcesChanged ? value : omit(value, 'resourceIds')
+    return updateRole(roleId, roleUpdateSchema.parse(input))
+  },
   onSuccess(_, { roleId }, { sessionId }) {
     if (!show.value || props.roleId !== roleId || sessionId !== drawerSessionId.value) {
       return

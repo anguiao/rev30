@@ -158,9 +158,10 @@ const secondRoleResponse: Role = {
   updatedAt: '2026-05-01T00:00:00.000Z',
 }
 
-function mountDrawer(props = { show: true, roleId: null as string | null }) {
-  const { plugins } = createTestQueryHarness()
-
+function mountDrawer(
+  props = { show: true, roleId: null as string | null },
+  { plugins } = createTestQueryHarness(),
+) {
   return mount(RoleFormDrawer, {
     props,
     attachTo: document.body,
@@ -279,14 +280,15 @@ describe('RoleFormDrawer', () => {
     expect(updateRoleMock).not.toHaveBeenCalled()
   })
 
-  it('loads role detail and submits updates in edit mode', async () => {
+  it('saves a role rename without resubmitting grants after a background refresh', async () => {
     getRoleMock.mockResolvedValue(roleResponse)
     updateRoleMock.mockResolvedValue({
       ...roleResponse,
       name: '运营负责人',
     })
 
-    const wrapper = mountDrawer({ show: true, roleId })
+    const harness = createTestQueryHarness()
+    const wrapper = mountDrawer({ show: true, roleId }, harness)
     await flushPromises()
 
     expect(wrapper.text()).toContain('编辑系统角色')
@@ -294,6 +296,10 @@ describe('RoleFormDrawer', () => {
     expect(getRoleMock).toHaveBeenCalledWith(roleId)
 
     await wrapper.get('[data-test="role-form-name"] input').setValue('运营负责人')
+    getRoleMock.mockResolvedValue({ ...roleResponse, resources: [] })
+    await harness.getQueryCache().invalidateQueries({ key: ['system', 'role-form', roleId] })
+    await flushPromises()
+    expect(getRoleMock).toHaveBeenCalledTimes(2)
     await submitForm(wrapper)
 
     expect(updateRoleMock).toHaveBeenCalledWith(roleId, {
@@ -301,10 +307,29 @@ describe('RoleFormDrawer', () => {
       code: 'operator',
       status: ROLE_STATUS_ENABLED,
       sortOrder: 2,
-      resourceIds: [directoryResourceId, actionResourceId],
     })
     expect(wrapper.emitted('saved')).toHaveLength(1)
     expect(wrapper.emitted('update:show')).toEqual([[false]])
+  })
+
+  it('omits grants when the original selection is restored in a different order', async () => {
+    getRoleMock.mockResolvedValue({
+      ...secondRoleResponse,
+      resources: [...secondRoleResponse.resources].reverse(),
+    })
+    updateRoleMock.mockResolvedValue(secondRoleResponse)
+
+    const wrapper = mountDrawer({ show: true, roleId: secondRoleId })
+    await flushPromises()
+    const tree = wrapper.getComponent(NTree)
+    tree.vm.$emit('update:checkedKeys', [directoryResourceId])
+    await flushPromises()
+    tree.vm.$emit('update:checkedKeys', [directoryResourceId, secondActionResourceId])
+    await flushPromises()
+    await submitForm(wrapper)
+
+    expect(updateRoleMock).toHaveBeenCalledTimes(1)
+    expect(updateRoleMock.mock.calls[0]![1]).not.toHaveProperty('resourceIds')
   })
 
   it('adds parent resources when selecting a child resource', async () => {
@@ -533,7 +558,6 @@ describe('RoleFormDrawer', () => {
       code: 'auditor',
       status: ROLE_STATUS_ENABLED,
       sortOrder: 5,
-      resourceIds: [directoryResourceId, secondActionResourceId],
     })
   })
 
@@ -570,7 +594,6 @@ describe('RoleFormDrawer', () => {
       code: 'operator',
       status: ROLE_STATUS_ENABLED,
       sortOrder: 2,
-      resourceIds: [directoryResourceId, actionResourceId],
     })
 
     await wrapper.setProps({ show: true, roleId: secondRoleId })
@@ -602,7 +625,6 @@ describe('RoleFormDrawer', () => {
       code: 'auditor',
       status: ROLE_STATUS_ENABLED,
       sortOrder: 5,
-      resourceIds: [directoryResourceId, secondActionResourceId],
     })
   })
 

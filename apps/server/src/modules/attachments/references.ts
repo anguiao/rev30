@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm'
 import type { DbExecutor, DbReader } from '../../db'
 import { attachmentReferences, attachments } from '../../db/schema'
 import { AttachmentReferenceTargetInvalidError } from './errors'
@@ -18,22 +18,17 @@ function sourceReferenceCondition(source: AttachmentReferenceSource) {
 }
 
 export async function lockActiveAttachmentsByIds(executor: DbReader, attachmentIds: string[]) {
-  const rows: Array<typeof attachments.$inferSelect> = []
-
-  for (const attachmentId of [...new Set(attachmentIds)].sort()) {
-    const [row] = await executor
-      .select()
-      .from(attachments)
-      .where(and(eq(attachments.id, attachmentId), isNull(attachments.deletedAt)))
-      .limit(1)
-      .for('update')
-
-    if (row) {
-      rows.push(row)
-    }
+  if (attachmentIds.length === 0) {
+    return []
   }
 
-  return rows
+  const uniqueIds = [...new Set(attachmentIds)]
+  return await executor
+    .select()
+    .from(attachments)
+    .where(and(inArray(attachments.id, uniqueIds), isNull(attachments.deletedAt)))
+    .orderBy(asc(attachments.id))
+    .for('update')
 }
 
 export async function refreshAttachmentReferences(
@@ -41,24 +36,29 @@ export async function refreshAttachmentReferences(
   source: AttachmentReferenceSource,
   attachmentIds: string[],
 ) {
-  const uniqueAttachmentIds = [...new Set(attachmentIds)]
-  const nextAttachmentIds = new Set(uniqueAttachmentIds)
+  const nextAttachmentIds = new Set(attachmentIds)
+  const uniqueAttachmentIds = [...nextAttachmentIds]
   const existingReferences = await executor
     .select({ attachmentId: attachmentReferences.attachmentId })
     .from(attachmentReferences)
     .where(sourceReferenceCondition(source))
-  const removedAttachmentIds = existingReferences
-    .map((reference) => reference.attachmentId)
-    .filter((attachmentId) => !nextAttachmentIds.has(attachmentId))
-
+  const existingAttachmentIds = existingReferences.map((reference) => reference.attachmentId)
   const lockedAttachments = await lockActiveAttachmentsByIds(executor, [
-    ...existingReferences.map((reference) => reference.attachmentId),
+    ...existingAttachmentIds,
     ...uniqueAttachmentIds,
   ])
   const lockedAttachmentIds = new Set(lockedAttachments.map((attachment) => attachment.id))
 
   if (uniqueAttachmentIds.some((attachmentId) => !lockedAttachmentIds.has(attachmentId))) {
     throw new AttachmentReferenceTargetInvalidError()
+  }
+
+  const removedAttachmentIds = existingAttachmentIds.filter((id) => !nextAttachmentIds.has(id))
+  if (
+    removedAttachmentIds.length === 0 &&
+    existingAttachmentIds.length === nextAttachmentIds.size
+  ) {
+    return
   }
 
   await executor.delete(attachmentReferences).where(sourceReferenceCondition(source))

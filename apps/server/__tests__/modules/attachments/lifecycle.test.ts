@@ -4,8 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, vi } from 'vitest'
 import { ATTACHMENT_CLEANUP_POLICY_UNREFERENCED } from '@rev30/contracts'
-import { and, eq, type Query } from 'drizzle-orm'
-import type { PgSelect } from 'drizzle-orm/pg-core'
+import { and, eq } from 'drizzle-orm'
 import { attachmentReferences, attachments, attachmentUploadSessions } from '../../../src/db/schema'
 import {
   cleanupExpiredAttachmentUploadSessions,
@@ -869,51 +868,6 @@ function testSource(): AttachmentReferenceSource {
   }
 }
 
-function trackForUpdate<T extends object>(query: T, calls: Query[]): T {
-  return new Proxy(query, {
-    get(target, property) {
-      const value = Reflect.get(target, property, target)
-
-      if (typeof value !== 'function') {
-        return value
-      }
-
-      return (...args: unknown[]) => {
-        if (property === 'then') {
-          const toSQL = Reflect.get(target, 'toSQL') as PgSelect['toSQL']
-          calls.push(toSQL.call(target))
-        }
-
-        const result = Reflect.apply(value, target, args)
-
-        return result !== null && typeof result === 'object'
-          ? trackForUpdate(result, calls)
-          : result
-      }
-    },
-  })
-}
-
-function createDatabaseWithForUpdateTracking(database: TestDatabase, calls: Query[]) {
-  return new Proxy(database, {
-    get(target, property, receiver) {
-      const value = Reflect.get(target, property, receiver)
-
-      if (typeof value !== 'function') {
-        return value
-      }
-
-      return (...args: unknown[]) => {
-        const result = Reflect.apply(value, target, args)
-
-        return property === 'select' && result !== null && typeof result === 'object'
-          ? trackForUpdate(result, calls)
-          : result
-      }
-    },
-  })
-}
-
 async function createAttachmentRows(database: TestDatabase, attachmentIds: string[]) {
   const userId = randomUUID()
 
@@ -952,27 +906,24 @@ async function listSourceReferences(database: TestDatabase, source: AttachmentRe
 }
 
 describe('attachment references', () => {
-  dbTest('locks unique active attachments in stable order', async ({ db: database }) => {
+  dbTest('locks unique active attachments in one ordered query', async ({ db: database }) => {
     const firstAttachmentId = '10000000-0000-4000-8000-000000000001'
     const secondAttachmentId = '20000000-0000-4000-8000-000000000002'
-    const sortedAttachmentIds = [firstAttachmentId, secondAttachmentId].sort()
-    const forUpdateCalls: Query[] = []
+    const sortedAttachmentIds = [firstAttachmentId, secondAttachmentId]
 
     await createAttachmentRows(database, sortedAttachmentIds)
+    const prepare = vi.spyOn(database._.session, 'prepareQuery')
 
-    const locked = await lockActiveAttachmentsByIds(
-      createDatabaseWithForUpdateTracking(database, forUpdateCalls),
-      [secondAttachmentId, firstAttachmentId, secondAttachmentId],
-    )
+    const locked = await lockActiveAttachmentsByIds(database, [
+      secondAttachmentId,
+      firstAttachmentId,
+      secondAttachmentId,
+    ])
 
     expect(locked.map((attachment) => attachment.id)).toEqual(sortedAttachmentIds)
-    // Observe submitted lock SQL, not returned row order or PostgreSQL lock scheduling.
-    expect(forUpdateCalls.map((query) => query.params[0])).toEqual(sortedAttachmentIds)
-    for (const query of forUpdateCalls) {
-      expect(query.sql).toContain('"attachments"."id" = $1')
-      expect(query.sql).toContain('"attachments"."deleted_at" is null')
-      expect(query.sql).toMatch(/for update$/)
-    }
+    expect(prepare.mock.calls.map(([query]) => query.sql)).toEqual([
+      expect.stringMatching(/order by "attachments"\."id"(?: asc)? for update$/),
+    ])
   })
 
   dbTest('refreshes source references with unique attachment ids', async ({ db: database }) => {
@@ -992,20 +943,38 @@ describe('attachment references', () => {
       [firstAttachmentId, secondAttachmentId].sort(),
     )
 
-    await refreshAttachmentReferences(database, source, [thirdAttachmentId])
+    await refreshAttachmentReferences(database, source, [secondAttachmentId, thirdAttachmentId])
 
-    expect(await listSourceReferences(database, source)).toMatchObject([
-      {
-        attachmentId: thirdAttachmentId,
-        sourceField: source.sourceField,
-        sourceId: source.sourceId,
-        sourceType: source.sourceType,
-      },
-    ])
+    expect((await listSourceReferences(database, source)).map((row) => row.attachmentId)).toEqual(
+      [secondAttachmentId, thirdAttachmentId].sort(),
+    )
 
     await deleteAttachmentReferences(database, source)
 
     expect(await listSourceReferences(database, source)).toEqual([])
+  })
+
+  dbTest('revalidates unchanged references without rewriting them', async ({ db: database }) => {
+    const source = testSource()
+    const firstId = randomUUID()
+    const secondId = randomUUID()
+    await createAttachmentRows(database, [firstId, secondId])
+    await refreshAttachmentReferences(database, source, [firstId, secondId])
+
+    const insert = vi.spyOn(database, 'insert')
+    const remove = vi.spyOn(database, 'delete')
+    const reorderedIds = [secondId, firstId, secondId]
+    await refreshAttachmentReferences(database, source, reorderedIds)
+    expect(insert).not.toHaveBeenCalled()
+    expect(remove).not.toHaveBeenCalled()
+
+    await database
+      .update(attachments)
+      .set({ deletedAt: new Date() })
+      .where(eq(attachments.id, firstId))
+    await expect(
+      refreshAttachmentReferences(database, source, reorderedIds),
+    ).rejects.toBeInstanceOf(AttachmentReferenceTargetInvalidError)
   })
 
   dbTest('rejects references to soft-deleted attachments', async ({ db: database }) => {

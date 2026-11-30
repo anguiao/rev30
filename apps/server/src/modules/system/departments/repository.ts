@@ -2,12 +2,12 @@ import {
   DEPARTMENT_STATUS_ENABLED,
   type DepartmentCreateInput,
   type DepartmentListQuery,
-  type DepartmentStatus,
   type DepartmentSummary,
   type DepartmentTreeOptionsQuery,
   type DepartmentUpdateInput,
 } from '@rev30/contracts'
-import { and, asc, count, desc, eq, ilike, inArray, isNull, or } from 'drizzle-orm'
+import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm'
+import { makePgArray } from 'drizzle-orm/pg-core'
 import type { Db, DbReader } from '../../../db'
 import { systemDepartments, systemUserDepartments } from '../../../db/schema'
 import {
@@ -24,6 +24,27 @@ const departmentTreeOptionColumns = {
   code: systemDepartments.code,
   status: systemDepartments.status,
 } satisfies Record<keyof DepartmentTreeOptionEntry, unknown>
+
+function departmentTreeOptionFilter(includeIds: string[]) {
+  const { id, parentId, deletedAt, status } = systemDepartments
+  const notDeleted = isNull(deletedAt)
+  const enabled = eq(status, DEPARTMENT_STATUS_ENABLED)
+  if (includeIds.length === 0) return and(notDeleted, enabled)
+
+  const included = sql`${id} IN (
+    WITH RECURSIVE included_departments(id, parent_id) AS (
+      SELECT ${id}, ${parentId} FROM ${systemDepartments}
+      WHERE ${notDeleted} AND ${id} = ANY(${makePgArray(includeIds)}::uuid[])
+      UNION
+      SELECT ${id}, ${parentId} FROM ${systemDepartments}
+      JOIN included_departments ON ${id} = included_departments.parent_id
+      WHERE ${notDeleted}
+    )
+    SELECT id FROM included_departments
+  )`
+
+  return and(notDeleted, or(enabled, included))
+}
 
 function departmentSortOrder() {
   return [
@@ -197,45 +218,6 @@ async function lockDepartmentForUpdate(
 }
 
 export function createDepartmentRepository(database: Db) {
-  async function fillActiveAncestors(entries: DepartmentTreeOptionEntry[]) {
-    const entryMap = new Map(entries.map((entry) => [entry.id, entry]))
-    let missingParentIds = [
-      ...new Set(entries.map((entry) => entry.parentId).filter((id) => id !== null)),
-    ]
-
-    while (missingParentIds.length > 0) {
-      const unresolvedParentIds = missingParentIds.filter((id) => !entryMap.has(id))
-
-      if (unresolvedParentIds.length === 0) {
-        break
-      }
-
-      const parentEntries = await database
-        .select(departmentTreeOptionColumns)
-        .from(systemDepartments)
-        .where(
-          and(
-            inArray(systemDepartments.id, unresolvedParentIds),
-            isNull(systemDepartments.deletedAt),
-          ),
-        )
-
-      if (parentEntries.length === 0) {
-        break
-      }
-
-      for (const parentEntry of parentEntries) {
-        entryMap.set(parentEntry.id, parentEntry)
-      }
-
-      missingParentIds = [
-        ...new Set(parentEntries.map((entry) => entry.parentId).filter((id) => id !== null)),
-      ]
-    }
-
-    return entryMap
-  }
-
   return {
     async list(query: DepartmentListQuery) {
       const { page, pageSize, keyword, status, parentId } = query
@@ -314,46 +296,11 @@ export function createDepartmentRepository(database: Db) {
         .orderBy(...departmentSortOrder())
     },
 
-    async treeOptions(query: DepartmentTreeOptionsQuery) {
-      const { includeIds } = query
-      const includeIdSet = new Set(includeIds)
-      const enabledStatus = DEPARTMENT_STATUS_ENABLED as DepartmentStatus
-      const baseWhere = and(
-        isNull(systemDepartments.deletedAt),
-        includeIds.length > 0
-          ? or(
-              eq(systemDepartments.status, enabledStatus),
-              inArray(systemDepartments.id, includeIds),
-            )
-          : eq(systemDepartments.status, enabledStatus),
-      )
-      const selectedRows = await database
-        .select(departmentTreeOptionColumns)
-        .from(systemDepartments)
-        .where(baseWhere)
-      const includeRows = selectedRows.filter((row) => includeIdSet.has(row.id))
-      const enabledRows = selectedRows.filter((row) => row.status === enabledStatus)
-      const ancestorRowsMap = await fillActiveAncestors(includeRows)
-      const rowsMap = new Map<string, DepartmentTreeOptionEntry>()
-
-      for (const row of enabledRows) {
-        rowsMap.set(row.id, row)
-      }
-
-      for (const [id, row] of ancestorRowsMap) {
-        rowsMap.set(id, row)
-      }
-
-      const rowIds = [...rowsMap.keys()]
-
-      if (rowIds.length === 0) {
-        return []
-      }
-
+    async treeOptions({ includeIds }: DepartmentTreeOptionsQuery) {
       return await database
         .select(departmentTreeOptionColumns)
         .from(systemDepartments)
-        .where(and(isNull(systemDepartments.deletedAt), inArray(systemDepartments.id, rowIds)))
+        .where(departmentTreeOptionFilter(includeIds))
         .orderBy(...departmentSortOrder())
     },
 

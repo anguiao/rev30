@@ -9,12 +9,12 @@ import {
   type Resource,
   type ResourceCreateInput,
   type ResourceListQuery,
-  type ResourceStatus,
   type ResourceTreeOptionsQuery,
   type ResourceUpdateInput,
   resourceExternalUrlSchema,
 } from '@rev30/contracts'
 import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm'
+import { makePgArray } from 'drizzle-orm/pg-core'
 import type { Db, DbExecutor, DbReader } from '../../../db'
 import { systemRoleResources, systemResources } from '../../../db/schema'
 import type { UserAccess } from '../../auth/access'
@@ -36,6 +36,27 @@ const resourceTreeOptionColumns = {
   code: systemResources.code,
   status: systemResources.status,
 } satisfies Record<keyof ResourceTreeOptionEntry, unknown>
+
+function resourceTreeOptionFilter(includeIds: string[]) {
+  const { id, parentId, deletedAt, status } = systemResources
+  const notDeleted = isNull(deletedAt)
+  const enabled = eq(status, RESOURCE_STATUS_ENABLED)
+  if (includeIds.length === 0) return and(notDeleted, enabled)
+
+  const included = sql`${id} IN (
+    WITH RECURSIVE included_resources(id, parent_id) AS (
+      SELECT ${id}, ${parentId} FROM ${systemResources}
+      WHERE ${notDeleted} AND ${id} = ANY(${makePgArray(includeIds)}::uuid[])
+      UNION
+      SELECT ${id}, ${parentId} FROM ${systemResources}
+      JOIN included_resources ON ${id} = included_resources.parent_id
+      WHERE ${notDeleted}
+    )
+    SELECT id FROM included_resources
+  )`
+
+  return and(notDeleted, or(enabled, included))
+}
 
 function resourceSortOrder() {
   return [
@@ -323,42 +344,6 @@ async function lockResourceForUpdate(
 }
 
 export function createResourceRepository(database: Db) {
-  async function fillActiveAncestors(entries: ResourceTreeOptionEntry[]) {
-    const entryMap = new Map(entries.map((entry) => [entry.id, entry]))
-    let missingParentIds = [
-      ...new Set(entries.map((entry) => entry.parentId).filter((id) => id !== null)),
-    ]
-
-    while (missingParentIds.length > 0) {
-      const unresolvedParentIds = missingParentIds.filter((id) => !entryMap.has(id))
-
-      if (unresolvedParentIds.length === 0) {
-        break
-      }
-
-      const parentEntries = await database
-        .select(resourceTreeOptionColumns)
-        .from(systemResources)
-        .where(
-          and(inArray(systemResources.id, unresolvedParentIds), isNull(systemResources.deletedAt)),
-        )
-
-      if (parentEntries.length === 0) {
-        break
-      }
-
-      for (const parentEntry of parentEntries) {
-        entryMap.set(parentEntry.id, parentEntry)
-      }
-
-      missingParentIds = [
-        ...new Set(parentEntries.map((entry) => entry.parentId).filter((id) => id !== null)),
-      ]
-    }
-
-    return entryMap
-  }
-
   return {
     async list(query: ResourceListQuery) {
       const { page, pageSize, keyword, type, status, parentId } = query
@@ -432,43 +417,11 @@ export function createResourceRepository(database: Db) {
         .orderBy(...resourceSortOrder())
     },
 
-    async treeOptions(query: ResourceTreeOptionsQuery) {
-      const { includeIds } = query
-      const includeIdSet = new Set(includeIds)
-      const enabledStatus = RESOURCE_STATUS_ENABLED as ResourceStatus
-      const baseWhere = and(
-        isNull(systemResources.deletedAt),
-        includeIds.length > 0
-          ? or(eq(systemResources.status, enabledStatus), inArray(systemResources.id, includeIds))
-          : eq(systemResources.status, enabledStatus),
-      )
-      const selectedRows = await database
-        .select(resourceTreeOptionColumns)
-        .from(systemResources)
-        .where(baseWhere)
-      const includeRows = selectedRows.filter((row) => includeIdSet.has(row.id))
-      const enabledRows = selectedRows.filter((row) => row.status === enabledStatus)
-      const ancestorRowsMap = await fillActiveAncestors(includeRows)
-      const rowsMap = new Map<string, ResourceTreeOptionEntry>()
-
-      for (const row of enabledRows) {
-        rowsMap.set(row.id, row)
-      }
-
-      for (const [id, row] of ancestorRowsMap) {
-        rowsMap.set(id, row)
-      }
-
-      const rowIds = [...rowsMap.keys()]
-
-      if (rowIds.length === 0) {
-        return []
-      }
-
+    async treeOptions({ includeIds }: ResourceTreeOptionsQuery) {
       return await database
         .select(resourceTreeOptionColumns)
         .from(systemResources)
-        .where(and(isNull(systemResources.deletedAt), inArray(systemResources.id, rowIds)))
+        .where(resourceTreeOptionFilter(includeIds))
         .orderBy(...resourceSortOrder())
     },
 

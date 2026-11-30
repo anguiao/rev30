@@ -6,14 +6,34 @@ import {
   ROLE_STATUS_DISABLED,
 } from '@rev30/contracts'
 import { eq } from 'drizzle-orm'
-import { describe, expect } from 'vitest'
+import { describe, expect, vi } from 'vitest'
 import { announcements, announcementTargets } from '../../../../src/db/schema'
 import { AnnouncementInvalidTargetError } from '../../../../src/modules/content/announcements/errors'
+import { createMyAnnouncementRepository } from '../../../../src/modules/content/announcements/my/repository'
 import { createAnnouncementRepository } from '../../../../src/modules/content/announcements/repository'
+import { toUser } from '../../../../src/modules/system/users/mapper'
 import { dbTest } from '../../../fixtures/database'
-import { createSystemRoleFixture } from '../../../helpers/system'
+import { createSystemRoleFixture, createSystemUserFixture } from '../../../helpers/system'
 
 describe('announcement repository', () => {
+  dbTest('omits body columns from both announcement list queries', async ({ db }) => {
+    const reader = await createSystemUserFixture(db, { username: 'announcement-reader' })
+    const query = { page: 1, pageSize: 20, keyword: 'meeting' }
+    const prepare = vi.spyOn(db._.session, 'prepareQuery')
+
+    await createAnnouncementRepository(db).list(query)
+    await createMyAnnouncementRepository(db).list(toUser(reader), query)
+
+    const listQueries = prepare.mock.calls
+      .map(([preparedQuery]) => preparedQuery.sql)
+      .filter((sql) => sql.includes(' order by '))
+    expect(listQueries).toHaveLength(2)
+    for (const sql of listQueries) {
+      const [selectedColumns] = sql.split(' from ')
+      expect(selectedColumns).not.toMatch(/\*|\bcontent_(json|text|html)\b/)
+    }
+  })
+
   dbTest('rolls back publishing writes when a target is invalid', async ({ db }) => {
     const id = randomUUID()
     await db.insert(announcements).values({

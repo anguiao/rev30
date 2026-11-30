@@ -3,25 +3,21 @@ import { toIsoDateTime } from '@rev30/utils'
 import { announcements } from '../../../db/schema'
 
 export type AnnouncementRow = typeof announcements.$inferSelect
+type AnnouncementSummary = Omit<AnnouncementListItem, 'readStats'>
+type AnnouncementSummaryRow = Pick<AnnouncementRow, keyof AnnouncementSummary>
+
 export type AnnouncementListEntry = {
-  announcement: AnnouncementRow
+  announcement: AnnouncementSummaryRow
   readStats: AnnouncementReadStats | null
 }
 
-export function toAnnouncement(
-  row: AnnouncementRow,
-  targets: Announcement['targets'] = [],
-): Announcement {
+function toAnnouncementSummary(row: AnnouncementSummaryRow): AnnouncementSummary {
   return {
     id: row.id,
     type: row.type as Announcement['type'],
     title: row.title,
     summary: row.summary,
-    contentJson: row.contentJson as Announcement['contentJson'],
-    contentText: row.contentText,
-    contentHtml: row.contentHtml,
     visibility: row.visibility as Announcement['visibility'],
-    targets,
     status: row.status as Announcement['status'],
     pinned: row.pinned,
     publishedAt: row.publishedAt ? toIsoDateTime(row.publishedAt) : null,
@@ -30,18 +26,22 @@ export function toAnnouncement(
   }
 }
 
-export function toAnnouncementListItem(entry: AnnouncementListEntry): AnnouncementListItem {
-  const { announcement: row, readStats } = entry
-  const {
-    contentJson: _contentJson,
-    contentText: _contentText,
-    contentHtml: _contentHtml,
-    targets: _targets,
-    ...announcement
-  } = toAnnouncement(row)
-
+export function toAnnouncement(
+  row: AnnouncementRow,
+  targets: Announcement['targets'] = [],
+): Announcement {
   return {
-    ...announcement,
-    readStats,
+    ...toAnnouncementSummary(row),
+    contentJson: row.contentJson as Announcement['contentJson'],
+    contentText: row.contentText,
+    contentHtml: row.contentHtml,
+    targets,
+  }
+}
+
+export function toAnnouncementListItem(entry: AnnouncementListEntry): AnnouncementListItem {
+  return {
+    ...toAnnouncementSummary(entry.announcement),
+    readStats: entry.readStats,
   }
 }

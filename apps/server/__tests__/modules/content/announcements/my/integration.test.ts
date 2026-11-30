@@ -122,8 +122,8 @@ describe('my announcement integration', () => {
       const { app } = await createTestApp(database)
 
       const visibleId = await insertAnnouncement(database, {
-        title: '全员维护通知',
-        summary: '今晚维护',
+        title: '全员通知',
+        summary: '本周安排',
         contentText: '系统将于今晚维护',
         visibility: ANNOUNCEMENT_VISIBILITY_ALL,
         type: ANNOUNCEMENT_TYPE_NOTICE,
@@ -163,8 +163,8 @@ describe('my announcement integration', () => {
           {
             id: visibleId,
             type: ANNOUNCEMENT_TYPE_NOTICE,
-            title: '全员维护通知',
-            summary: '今晚维护',
+            title: '全员通知',
+            summary: '本周安排',
             pinned: true,
             publishedAt: '2026-05-20T00:00:00.000Z',
           },
@@ -181,8 +181,8 @@ describe('my announcement integration', () => {
       expect(detailBody).toEqual({
         id: visibleId,
         type: ANNOUNCEMENT_TYPE_NOTICE,
-        title: '全员维护通知',
-        summary: '今晚维护',
+        title: '全员通知',
+        summary: '本周安排',
         pinned: true,
         publishedAt: '2026-05-20T00:00:00.000Z',
         contentHtml: '<p>系统将于今晚维护</p>',

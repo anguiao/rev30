@@ -3,23 +3,20 @@ import { toIsoDateTime } from '@rev30/utils'
 import { announcements } from '../../../../db/schema'
 
 export type AnnouncementRow = typeof announcements.$inferSelect
+type MyAnnouncementListRow = Pick<AnnouncementRow, keyof AnnouncementMyListItem>
 
-function toPublishedAtString(row: AnnouncementRow) {
+export function toMyAnnouncementListItem(row: MyAnnouncementListRow): AnnouncementMyListItem {
   if (!row.publishedAt) {
     throw new Error('Expected published announcement')
   }
 
-  return toIsoDateTime(row.publishedAt)
-}
-
-export function toMyAnnouncementListItem(row: AnnouncementRow): AnnouncementMyListItem {
   return {
     id: row.id,
     type: row.type as AnnouncementMyListItem['type'],
     title: row.title,
     summary: row.summary,
     pinned: row.pinned,
-    publishedAt: toPublishedAtString(row),
+    publishedAt: toIsoDateTime(row.publishedAt),
   }
 }
 

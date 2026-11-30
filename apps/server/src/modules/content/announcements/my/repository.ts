@@ -128,7 +128,14 @@ export function createMyAnnouncementRepository(database: Db) {
 
       const [list, totalRows] = await Promise.all([
         database
-          .select()
+          .select({
+            id: announcements.id,
+            type: announcements.type,
+            title: announcements.title,
+            summary: announcements.summary,
+            pinned: announcements.pinned,
+            publishedAt: announcements.publishedAt,
+          })
           .from(announcements)
           .where(where)
           .orderBy(...announcementSortOrder())

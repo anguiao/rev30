@@ -5,6 +5,7 @@ import { basename } from 'node:path/posix'
 import { z } from 'zod'
 import { CustomSvgInvalidError } from './errors'
 
+const MAX_SVG_BODY_KIB = 64
 const customIconDimensionsSchema = customIconItemSchema.pick({ width: true, height: true })
 
 const customIconSvgoPlugins = [
@@ -87,16 +88,15 @@ export async function parseSvgIcon(filename: string, content: string): Promise<P
       throw new CustomSvgInvalidError()
     }
 
-    return {
-      name,
-      body:
-        left === 0 && top === 0
-          ? rendered.body
-          : wrapSVGContent(rendered.body, `<g transform="translate(${-left} ${-top})">`, '</g>'),
-      width,
-      height,
-      palette,
+    const body =
+      left === 0 && top === 0
+        ? rendered.body
+        : wrapSVGContent(rendered.body, `<g transform="translate(${-left} ${-top})">`, '</g>')
+    if (Buffer.byteLength(body, 'utf8') > MAX_SVG_BODY_KIB * 1024) {
+      throw new CustomSvgInvalidError(`图标正文不能超过 ${MAX_SVG_BODY_KIB} KiB`)
     }
+
+    return { name, body, width, height, palette }
   } catch (error) {
     if (error instanceof CustomSvgInvalidError) {
       throw error

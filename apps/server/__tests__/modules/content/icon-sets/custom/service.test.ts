@@ -317,6 +317,37 @@ describe('custom icon set service', () => {
     ])
   })
 
+  dbTest('limits uploads and replacements to 64 KiB of normalized SVG', async ({ db }) => {
+    const service = createCustomIconSetService(db)
+    await service.create({ prefix: 'acme', name: 'Acme Icons', description: null })
+
+    const circleSvg = (padding: string) =>
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="1 1 24 24"><circle id="图标${padding}" r="10"/></svg>`
+    const circle = await parseSvgIcon('Circle.svg', circleSvg(''))
+    const padding = 'a'.repeat(64 * 1024 - Buffer.byteLength(circle.body, 'utf8'))
+    const oversized = circleSvg(`${padding}a`)
+
+    const { results } = await service.uploadIcons('acme', {
+      duplicateStrategy: 'replace',
+      files: [
+        { filename: 'Circle.svg', content: circleSvg(padding) },
+        { filename: 'Circle.svg', content: oversized },
+        { filename: 'Large.svg', content: oversized },
+        { filename: 'Small.svg', content: svg(24, rect('#000')) },
+      ],
+    })
+
+    expect(results).toMatchObject([
+      { status: 'created' },
+      { status: 'failed', message: '图标正文不能超过 64 KiB' },
+      { status: 'failed', message: '图标正文不能超过 64 KiB' },
+      { status: 'created' },
+    ])
+    const { icons } = await service.exportIconSet('acme')
+    expect(Object.keys(icons).sort()).toEqual(['circle', 'small'])
+    expect(Buffer.byteLength(icons.circle!.body, 'utf8')).toBe(64 * 1024)
+  })
+
   dbTest('throws domain errors for conflicts and missing records', async ({ db: database }) => {
     const service = createCustomIconSetService(database)
 

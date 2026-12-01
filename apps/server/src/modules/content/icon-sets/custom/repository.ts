@@ -133,37 +133,26 @@ export function createCustomIconSetRepository(database: Db) {
           : undefined,
       )
 
-      const rows = await database
-        .select()
+      const list = await database
+        .select({
+          set: customIconSets,
+          iconCount: count(customIconSetIcons.id),
+        })
         .from(customIconSets)
+        .leftJoin(
+          customIconSetIcons,
+          and(
+            eq(customIconSetIcons.setId, customIconSets.id),
+            isNull(customIconSetIcons.deletedAt),
+          ),
+        )
         .where(where)
+        .groupBy(customIconSets.id)
         .orderBy(
           desc(customIconSets.updatedAt),
           desc(customIconSets.createdAt),
           asc(customIconSets.prefix),
         )
-      const setIds = rows.map((row) => row.id)
-      const iconCountRows =
-        setIds.length === 0
-          ? []
-          : await database
-              .select({
-                setId: customIconSetIcons.setId,
-                total: count(),
-              })
-              .from(customIconSetIcons)
-              .where(
-                and(
-                  inArray(customIconSetIcons.setId, setIds),
-                  isNull(customIconSetIcons.deletedAt),
-                ),
-              )
-              .groupBy(customIconSetIcons.setId)
-      const iconCounts = new Map(iconCountRows.map((row) => [row.setId, row.total]))
-      const list = rows.map((row) => ({
-        set: row,
-        iconCount: iconCounts.get(row.id) ?? 0,
-      }))
 
       return {
         list,

@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, vi } from 'vitest'
 import { dbTest } from '../../../../fixtures/database'
+import { customIconSetIcons, customIconSets } from '../../../../../src/db/schema'
 import {
   CustomIconConflictError,
   CustomIconNotFoundError,
@@ -79,6 +81,40 @@ describe('custom icon set service', () => {
       })
     },
   )
+
+  dbTest('lists sets with their active icon counts in one query', async ({ db }) => {
+    const designId = randomUUID()
+    const archiveId = randomUUID()
+    const createdAt = new Date('2026-06-01T00:00:00Z')
+    const updatedAt = new Date('2026-06-02T00:00:00Z')
+    const timestamps = { createdAt, updatedAt: createdAt }
+    await db.insert(customIconSets).values([
+      { ...timestamps, prefix: 'empty', name: 'Empty' },
+      { ...timestamps, id: archiveId, prefix: 'archive', name: 'Archive', description: 'Team' },
+      { ...timestamps, id: designId, prefix: 'design', name: 'Team Design', updatedAt },
+      { ...timestamps, prefix: 'removed', name: 'Team Removed', deletedAt: updatedAt },
+    ])
+    const icon = { ...timestamps, body: rect('#000'), width: 24, height: 24, palette: false }
+    await db.insert(customIconSetIcons).values([
+      { ...icon, setId: designId, name: 'circle' },
+      { ...icon, setId: designId, name: 'square' },
+      { ...icon, setId: archiveId, name: 'old', deletedAt: updatedAt },
+    ])
+
+    const service = createCustomIconSetService(db)
+    const select = vi.spyOn(db, 'select')
+    const design = { prefix: 'design', iconCount: 2 }
+    const archive = { prefix: 'archive', iconCount: 0 }
+    await expect(service.list({ keyword: undefined })).resolves.toMatchObject({
+      list: [design, archive, { prefix: 'empty', iconCount: 0 }],
+      total: 3,
+    })
+    expect(select).toHaveBeenCalledTimes(1)
+    await expect(service.list({ keyword: 'team' })).resolves.toMatchObject({
+      list: [design, archive],
+      total: 2,
+    })
+  })
 
   dbTest('uploads duplicate icons with skip and replace strategies', async ({ db: database }) => {
     const service = createCustomIconSetService(database)

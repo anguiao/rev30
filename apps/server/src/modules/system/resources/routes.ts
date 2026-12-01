@@ -172,7 +172,7 @@ export function createResourceRoutes(database: Db) {
     )
     .patch(
       '/:id',
-      requireAccess('system:resource:update'),
+      requireAccess('system:resource:update', 'system:resource:list'),
       resourceIdValidator,
       resourceUpdateBodyValidator,
       (c, next) =>

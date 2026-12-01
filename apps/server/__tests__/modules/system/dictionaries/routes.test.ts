@@ -3,7 +3,6 @@ import {
   type DictionaryDetail,
   type DictionaryOptionsResponse,
 } from '@rev30/contracts'
-import type { Context, Next } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DictionaryCodeConflictError,
@@ -12,9 +11,9 @@ import {
   DictionaryNotFoundError,
 } from '../../../../src/modules/system/dictionaries/errors'
 import type { createDictionaryService } from '../../../../src/modules/system/dictionaries/service'
-import type { requireAccess } from '../../../../src/middleware/access'
 import { createDictionaryRoutes } from '../../../../src/modules/system/dictionaries/routes'
 import type { OperationLogEvent } from '../../../../src/runtime/operation-log'
+import { expectMissingAccessDenied, jsonRequest } from '../../../helpers/http'
 import { createOperationLogRouteTestApp } from '../../../helpers/operation-log'
 
 type DictionaryService = ReturnType<typeof createDictionaryService>
@@ -46,7 +45,6 @@ const dictionary: DictionaryDetail = {
 }
 
 const mocks = vi.hoisted(() => {
-  const accessMiddleware = vi.fn(async (_c: Context, next: Next) => next())
   const service = {
     create: vi.fn<DictionaryService['create']>(),
     delete: vi.fn<DictionaryService['delete']>(),
@@ -57,23 +55,25 @@ const mocks = vi.hoisted(() => {
   }
 
   return {
-    accessMiddleware,
     createDictionaryService: vi.fn(() => service),
-    requireAccess: vi.fn<typeof requireAccess>(() => accessMiddleware),
     service,
   }
 })
-
-vi.mock('../../../../src/middleware/access', () => ({
-  requireAccess: mocks.requireAccess,
-}))
 
 vi.mock('../../../../src/modules/system/dictionaries/service', () => ({
   createDictionaryService: mocks.createDictionaryService,
 }))
 
-function createTestApp(events: OperationLogEvent[] = []) {
-  return createOperationLogRouteTestApp(events).route(
+function createTestApp(
+  events: OperationLogEvent[] = [],
+  accessCodes = [
+    'system:dictionary:list',
+    'system:dictionary:create',
+    'system:dictionary:update',
+    'system:dictionary:delete',
+  ],
+) {
+  return createOperationLogRouteTestApp(events, { accessCodes }).route(
     '/api/system/dictionaries',
     createDictionaryRoutes({} as never),
   )
@@ -83,8 +83,6 @@ describe('dictionary routes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     Object.values(mocks.service).forEach((mock) => mock.mockReset())
-    mocks.requireAccess.mockReturnValue(mocks.accessMiddleware)
-    mocks.accessMiddleware.mockImplementation(async (_c: Context, next: Next) => next())
     mocks.createDictionaryService.mockReturnValue(mocks.service)
     mocks.service.list.mockResolvedValue({
       list: [{ ...dictionary, itemCount: 1 }],
@@ -106,49 +104,33 @@ describe('dictionary routes', () => {
   })
 
   it.each([
-    ['', 'GET', 'system:dictionary:list', 'list', null, 200],
-    [`/${dictionaryId}`, 'GET', 'system:dictionary:list', 'get', null, 200],
-    ['', 'POST', 'system:dictionary:create', 'create', { code: 'gender', name: '性别' }, 201],
+    ['', 'GET', ['system:dictionary:list'], 'list', null, 200],
+    [`/${dictionaryId}`, 'GET', ['system:dictionary:list'], 'get', null, 200],
+    ['', 'POST', ['system:dictionary:create'], 'create', { code: 'gender', name: '性别' }, 201],
     [
       `/${dictionaryId}`,
       'PUT',
-      'system:dictionary:update',
+      ['system:dictionary:update', 'system:dictionary:list'],
       'update',
       { code: 'gender', name: '性别', description: null, status: 1, sortOrder: 0, items: [] },
       200,
     ],
-    [`/${dictionaryId}`, 'DELETE', 'system:dictionary:delete', 'delete', null, 204],
+    [`/${dictionaryId}`, 'DELETE', ['system:dictionary:delete'], 'delete', null, 204],
   ] as const)(
     'executes the required access guard for %s %s',
-    async (path, method, code, service, body, status) => {
-      mocks.requireAccess.mockImplementation((requiredAccess) => async (c, next) => {
-        if (c.req.header('x-test-access') !== requiredAccess) {
-          return c.json({ requiredAccess }, 403)
-        }
-        await next()
-      })
-      const app = createTestApp()
-      const request = {
-        method,
-        ...(body === null
-          ? {}
-          : {
-              body: JSON.stringify(body),
-              headers: { 'content-type': 'application/json' },
-            }),
-      }
+    async (path, method, codes, service, body, status) => {
+      const events: OperationLogEvent[] = []
+      const init = body === null ? { method } : jsonRequest(body, { method })
+      const request = (accessCodes: string[]) =>
+        createTestApp(events, accessCodes).request(`/api/system/dictionaries${path}`, init)
 
-      const denied = await app.request(`/api/system/dictionaries${path}`, request)
-      expect(denied.status).toBe(403)
-      expect(await denied.json()).toEqual({ requiredAccess: code })
+      await expectMissingAccessDenied(codes, request)
       for (const serviceMock of Object.values(mocks.service)) {
         expect(serviceMock).not.toHaveBeenCalled()
       }
+      expect(events).toEqual([])
 
-      const allowed = await app.request(`/api/system/dictionaries${path}`, {
-        ...request,
-        headers: { ...request.headers, 'x-test-access': code },
-      })
+      const allowed = await request([...codes])
       expect(allowed.status).toBe(status)
       expect(mocks.service[service]).toHaveBeenCalledOnce()
     },
@@ -379,11 +361,8 @@ describe('dictionary routes', () => {
   })
 
   it('does not register requests rejected by the basic access guard', async () => {
-    mocks.accessMiddleware.mockImplementationOnce(async (c) => {
-      c.res = c.json({ message: '无权访问' }, 403)
-    })
     const events: OperationLogEvent[] = []
-    const app = createTestApp(events)
+    const app = createTestApp(events, [])
 
     const response = await app.request('/api/system/dictionaries', {
       method: 'POST',

@@ -1,4 +1,3 @@
-import type { Context, Next } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   RESOURCE_OPEN_TARGET_SELF,
@@ -11,8 +10,8 @@ import {
   type Resource,
 } from '@rev30/contracts'
 import type { createResourceService } from '../../../../src/modules/system/resources/service'
-import type { requireAccess } from '../../../../src/middleware/access'
 import { createResourceRoutes } from '../../../../src/modules/system/resources/routes'
+import { expectMissingAccessDenied, jsonRequest } from '../../../helpers/http'
 import { createOperationLogRouteTestApp } from '../../../helpers/operation-log'
 
 type ResourceService = ReturnType<typeof createResourceService>
@@ -21,7 +20,12 @@ const resourceId = '55555555-5555-4555-8555-555555555555'
 const parentId = '66666666-6666-4666-8666-666666666666'
 const actorId = '77777777-7777-4777-8777-777777777777'
 const userAccess = {
-  accessCodes: ['system:resource:create', 'system:resource:update'],
+  accessCodes: [
+    'system:resource:list',
+    'system:resource:create',
+    'system:resource:update',
+    'system:resource:delete',
+  ],
   isAdmin: false,
 }
 const actor = {
@@ -56,7 +60,6 @@ const resource = {
 } satisfies Resource
 
 const mocks = vi.hoisted(() => {
-  const accessMiddleware = vi.fn(async (_c: Context, next: Next) => next())
   const service = {
     create: vi.fn<ResourceService['create']>(),
     delete: vi.fn<ResourceService['delete']>(),
@@ -68,23 +71,17 @@ const mocks = vi.hoisted(() => {
   }
 
   return {
-    accessMiddleware,
     createResourceService: vi.fn(() => service),
-    requireAccess: vi.fn<typeof requireAccess>(() => accessMiddleware),
     service,
   }
 })
-
-vi.mock('../../../../src/middleware/access', () => ({
-  requireAccess: mocks.requireAccess,
-}))
 
 vi.mock('../../../../src/modules/system/resources/service', () => ({
   createResourceService: mocks.createResourceService,
 }))
 
-function createTestApp() {
-  return createOperationLogRouteTestApp([], { ...userAccess, currentUser: actor }).route(
+function createTestApp(accessCodes = userAccess.accessCodes) {
+  return createOperationLogRouteTestApp([], { accessCodes, currentUser: actor }).route(
     '/api/system/resources',
     createResourceRoutes({} as never),
   )
@@ -94,7 +91,6 @@ describe('resource routes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     Object.values(mocks.service).forEach((mock) => mock.mockReset())
-    mocks.requireAccess.mockReturnValue(mocks.accessMiddleware)
     mocks.createResourceService.mockReturnValue(mocks.service)
     mocks.service.list.mockResolvedValue({ list: [resource], total: 1, page: 2, pageSize: 5 })
     mocks.service.tree.mockResolvedValue([{ ...resource, children: [] }])
@@ -108,51 +104,40 @@ describe('resource routes', () => {
   })
 
   it.each([
-    ['', 'GET', 'system:resource:list', 'list', null, 200],
-    ['/tree', 'GET', 'system:resource:list', 'tree', null, 200],
-    ['/options/tree', 'GET', 'system:resource:list', 'treeOptions', null, 200],
-    [`/${resourceId}`, 'GET', 'system:resource:list', 'get', null, 200],
+    ['', 'GET', ['system:resource:list'], 'list', null, 200],
+    ['/tree', 'GET', ['system:resource:list'], 'tree', null, 200],
+    ['/options/tree', 'GET', ['system:resource:list'], 'treeOptions', null, 200],
+    [`/${resourceId}`, 'GET', ['system:resource:list'], 'get', null, 200],
     [
       '',
       'POST',
-      'system:resource:create',
+      ['system:resource:create'],
       'create',
       { type: 'directory', name: 'System', code: 'test-system' },
       201,
     ],
-    [`/${resourceId}`, 'PATCH', 'system:resource:update', 'update', { name: 'Settings' }, 200],
-    [`/${resourceId}`, 'DELETE', 'system:resource:delete', 'delete', null, 204],
+    [
+      `/${resourceId}`,
+      'PATCH',
+      ['system:resource:update', 'system:resource:list'],
+      'update',
+      { name: 'Settings' },
+      200,
+    ],
+    [`/${resourceId}`, 'DELETE', ['system:resource:delete'], 'delete', null, 204],
   ] as const)(
     'executes the required access guard for %s %s',
-    async (path, method, code, service, body, status) => {
-      mocks.requireAccess.mockImplementation((requiredAccess) => async (c, next) => {
-        if (c.req.header('x-test-access') !== requiredAccess) {
-          return c.json({ requiredAccess }, 403)
-        }
-        await next()
-      })
-      const app = createTestApp()
-      const request = {
-        method,
-        ...(body === null
-          ? {}
-          : {
-              body: JSON.stringify(body),
-              headers: { 'content-type': 'application/json' },
-            }),
-      }
+    async (path, method, codes, service, body, status) => {
+      const init = body === null ? { method } : jsonRequest(body, { method })
+      const request = (accessCodes: string[]) =>
+        createTestApp(accessCodes).request(`/api/system/resources${path}`, init)
 
-      const denied = await app.request(`/api/system/resources${path}`, request)
-      expect(denied.status).toBe(403)
-      expect(await denied.json()).toEqual({ requiredAccess: code })
+      await expectMissingAccessDenied(codes, request)
       for (const serviceMock of Object.values(mocks.service)) {
         expect(serviceMock).not.toHaveBeenCalled()
       }
 
-      const allowed = await app.request(`/api/system/resources${path}`, {
-        ...request,
-        headers: { ...request.headers, 'x-test-access': code },
-      })
+      const allowed = await request([...codes])
       expect(allowed.status).toBe(status)
       expect(mocks.service[service]).toHaveBeenCalledOnce()
     },

@@ -135,6 +135,7 @@ describe('role routes', () => {
         'system:user',
         'system:user:list',
         'system:role:create',
+        'system:role:list',
         'system:role:update',
         'system:role:delete',
       ],

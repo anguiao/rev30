@@ -1,16 +1,15 @@
-import type { Context, Next } from 'hono'
 import type { hc } from 'hono/client'
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import { USER_STATUS_ENABLED, type User } from '@rev30/contracts'
 import type { AppType } from '../../../../src/app'
 import type { createUserService } from '../../../../src/modules/system/users/service'
-import type { requireAccess } from '../../../../src/middleware/access'
 import { createUserRoutes } from '../../../../src/modules/system/users/routes'
 import {
   UserConflictError,
   UserMutationForbiddenError,
 } from '../../../../src/modules/system/users/errors'
 import type { OperationLogEvent } from '../../../../src/runtime/operation-log'
+import { expectMissingAccessDenied, jsonRequest } from '../../../helpers/http'
 import { createOperationLogRouteTestApp } from '../../../helpers/operation-log'
 
 type UserService = ReturnType<typeof createUserService>
@@ -21,7 +20,13 @@ const userId = '11111111-1111-4111-8111-111111111111'
 const departmentId = '22222222-2222-4222-8222-222222222222'
 const roleId = '33333333-3333-4333-8333-333333333333'
 const userAccess = {
-  accessCodes: ['system:user:create', 'system:user:update'],
+  accessCodes: [
+    'system:user:list',
+    'system:user:create',
+    'system:user:update',
+    'system:user:delete',
+    'system:user:reset-password',
+  ],
   isAdmin: false,
 }
 const user = {
@@ -40,7 +45,6 @@ const user = {
 } satisfies User
 
 const mocks = vi.hoisted(() => {
-  const accessMiddleware = vi.fn(async (_c: Context, next: Next) => next())
   const service = {
     create: vi.fn<UserService['create']>(),
     delete: vi.fn<UserService['delete']>(),
@@ -52,23 +56,17 @@ const mocks = vi.hoisted(() => {
   }
 
   return {
-    accessMiddleware,
     createUserService: vi.fn(() => service),
-    requireAccess: vi.fn<typeof requireAccess>(() => accessMiddleware),
     service,
   }
 })
-
-vi.mock('../../../../src/middleware/access', () => ({
-  requireAccess: mocks.requireAccess,
-}))
 
 vi.mock('../../../../src/modules/system/users/service', () => ({
   createUserService: mocks.createUserService,
 }))
 
-function createTestApp(events: OperationLogEvent[] = []) {
-  return createOperationLogRouteTestApp(events, { ...userAccess, currentUser: user }).route(
+function createTestApp(events: OperationLogEvent[] = [], accessCodes = userAccess.accessCodes) {
+  return createOperationLogRouteTestApp(events, { accessCodes, currentUser: user }).route(
     '/api/system/users',
     createUserRoutes({} as never),
   )
@@ -78,7 +76,6 @@ describe('user routes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     Object.values(mocks.service).forEach((mock) => mock.mockReset())
-    mocks.requireAccess.mockReturnValue(mocks.accessMiddleware)
     mocks.createUserService.mockReturnValue(mocks.service)
     mocks.service.list.mockResolvedValue({ list: [user], total: 1, page: 2, pageSize: 5 })
     mocks.service.options.mockResolvedValue([
@@ -105,46 +102,42 @@ describe('user routes', () => {
   })
 
   it.each([
-    ['', 'GET', 'system:user:list', 'list', null, 200],
-    ['/options', 'GET', 'system:user:list', 'options', null, 200],
-    [`/${userId}`, 'GET', 'system:user:list', 'get', null, 200],
-    ['', 'POST', 'system:user:create', 'create', { username: 'ada', nickname: 'Ada' }, 201],
-    [`/${userId}`, 'PATCH', 'system:user:update', 'update', { nickname: 'Updated Ada' }, 200],
-    [`/${userId}`, 'DELETE', 'system:user:delete', 'delete', null, 204],
-    [`/${userId}/password/reset`, 'POST', 'system:user:reset-password', 'resetPassword', null, 200],
+    ['', 'GET', ['system:user:list'], 'list', null, 200],
+    ['/options', 'GET', ['system:user:list'], 'options', null, 200],
+    [`/${userId}`, 'GET', ['system:user:list'], 'get', null, 200],
+    ['', 'POST', ['system:user:create'], 'create', { username: 'ada', nickname: 'Ada' }, 201],
+    [
+      `/${userId}`,
+      'PATCH',
+      ['system:user:update', 'system:user:list'],
+      'update',
+      { nickname: 'Updated Ada' },
+      200,
+    ],
+    [`/${userId}`, 'DELETE', ['system:user:delete'], 'delete', null, 204],
+    [
+      `/${userId}/password/reset`,
+      'POST',
+      ['system:user:reset-password'],
+      'resetPassword',
+      null,
+      200,
+    ],
   ] as const)(
     'executes the required access guard for %s %s',
-    async (path, method, code, service, body, status) => {
-      mocks.requireAccess.mockImplementation((requiredAccess) => async (c, next) => {
-        if (c.req.header('x-test-access') !== requiredAccess) {
-          return c.json({ requiredAccess }, 403)
-        }
-        await next()
-      })
+    async (path, method, codes, service, body, status) => {
       const events: OperationLogEvent[] = []
-      const app = createTestApp(events)
-      const request = {
-        method,
-        ...(body === null
-          ? {}
-          : {
-              body: JSON.stringify(body),
-              headers: { 'content-type': 'application/json' },
-            }),
-      }
+      const init = body === null ? { method } : jsonRequest(body, { method })
+      const request = (accessCodes: string[]) =>
+        createTestApp(events, accessCodes).request(`/api/system/users${path}`, init)
 
-      const denied = await app.request(`/api/system/users${path}`, request)
-      expect(denied.status).toBe(403)
-      expect(await denied.json()).toEqual({ requiredAccess: code })
+      await expectMissingAccessDenied(codes, request)
       for (const serviceMock of Object.values(mocks.service)) {
         expect(serviceMock).not.toHaveBeenCalled()
       }
       expect(events).toEqual([])
 
-      const allowed = await app.request(`/api/system/users${path}`, {
-        ...request,
-        headers: { ...request.headers, 'x-test-access': code },
-      })
+      const allowed = await request([...codes])
       expect(allowed.status).toBe(status)
       expect(mocks.service[service]).toHaveBeenCalledOnce()
     },

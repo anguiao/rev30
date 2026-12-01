@@ -1,9 +1,8 @@
-import type { Context, Next } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CONFIG_VALUE_TYPE_NUMBER, type Config } from '@rev30/contracts'
 import type { createConfigService } from '../../../../src/modules/system/configs/service'
-import type { requireAccess } from '../../../../src/middleware/access'
 import { createConfigRoutes } from '../../../../src/modules/system/configs/routes'
+import { expectMissingAccessDenied, jsonRequest } from '../../../helpers/http'
 import { createOperationLogRouteTestApp } from '../../../helpers/operation-log'
 
 type ConfigService = ReturnType<typeof createConfigService>
@@ -20,7 +19,6 @@ const config = {
 } satisfies Config
 
 const mocks = vi.hoisted(() => {
-  const accessMiddleware = vi.fn(async (_c: Context, next: Next) => next())
   const service = {
     get: vi.fn<ConfigService['get']>(),
     list: vi.fn<ConfigService['list']>(),
@@ -28,23 +26,17 @@ const mocks = vi.hoisted(() => {
   }
 
   return {
-    accessMiddleware,
     createConfigService: vi.fn(() => service),
-    requireAccess: vi.fn<typeof requireAccess>(() => accessMiddleware),
     service,
   }
 })
-
-vi.mock('../../../../src/middleware/access', () => ({
-  requireAccess: mocks.requireAccess,
-}))
 
 vi.mock('../../../../src/modules/system/configs/service', () => ({
   createConfigService: mocks.createConfigService,
 }))
 
-function createTestApp() {
-  return createOperationLogRouteTestApp([]).route(
+function createTestApp(accessCodes = ['system:config:list', 'system:config:update']) {
+  return createOperationLogRouteTestApp([], { accessCodes }).route(
     '/api/system/configs',
     createConfigRoutes({} as never),
   )
@@ -54,7 +46,6 @@ describe('config routes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     Object.values(mocks.service).forEach((mock) => mock.mockReset())
-    mocks.requireAccess.mockReturnValue(mocks.accessMiddleware)
     mocks.createConfigService.mockReturnValue(mocks.service)
     mocks.service.list.mockResolvedValue([config])
     mocks.service.get.mockResolvedValue(config)
@@ -62,40 +53,29 @@ describe('config routes', () => {
   })
 
   it.each([
-    ['', 'GET', 'system:config:list', 'list', null, 200],
-    [`/${configKey}`, 'GET', 'system:config:list', 'get', null, 200],
-    [`/${configKey}`, 'PUT', 'system:config:update', 'update', { customValue: '8' }, 200],
+    ['', 'GET', ['system:config:list'], 'list', null, 200],
+    [`/${configKey}`, 'GET', ['system:config:list'], 'get', null, 200],
+    [
+      `/${configKey}`,
+      'PUT',
+      ['system:config:update', 'system:config:list'],
+      'update',
+      { customValue: '8' },
+      200,
+    ],
   ] as const)(
     'executes the required access guard for %s %s',
-    async (path, method, code, service, body, status) => {
-      mocks.requireAccess.mockImplementation((requiredAccess) => async (c, next) => {
-        if (c.req.header('x-test-access') !== requiredAccess) {
-          return c.json({ requiredAccess }, 403)
-        }
-        await next()
-      })
-      const app = createTestApp()
-      const request = {
-        method,
-        ...(body === null
-          ? {}
-          : {
-              body: JSON.stringify(body),
-              headers: { 'content-type': 'application/json' },
-            }),
-      }
+    async (path, method, codes, service, body, status) => {
+      const init = body === null ? { method } : jsonRequest(body, { method })
+      const request = (accessCodes: string[]) =>
+        createTestApp(accessCodes).request(`/api/system/configs${path}`, init)
 
-      const denied = await app.request(`/api/system/configs${path}`, request)
-      expect(denied.status).toBe(403)
-      expect(await denied.json()).toEqual({ requiredAccess: code })
+      await expectMissingAccessDenied(codes, request)
       for (const serviceMock of Object.values(mocks.service)) {
         expect(serviceMock).not.toHaveBeenCalled()
       }
 
-      const allowed = await app.request(`/api/system/configs${path}`, {
-        ...request,
-        headers: { ...request.headers, 'x-test-access': code },
-      })
+      const allowed = await request([...codes])
       expect(allowed.status).toBe(status)
       expect(mocks.service[service]).toHaveBeenCalledOnce()
     },

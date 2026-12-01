@@ -1,4 +1,3 @@
-import type { Context, Next } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ANNOUNCEMENT_VISIBILITY_ALL,
@@ -16,9 +15,9 @@ import {
   AnnouncementNotFoundError,
   AnnouncementVisibilityTargetRequiredError,
 } from '../../../../src/modules/content/announcements/errors'
-import type { requireAccess } from '../../../../src/middleware/access'
 import { createAnnouncementRoutes } from '../../../../src/modules/content/announcements/routes'
 import type { OperationLogEvent } from '../../../../src/runtime/operation-log'
+import { expectMissingAccessDenied, jsonRequest } from '../../../helpers/http'
 import { createOperationLogRouteTestApp } from '../../../helpers/operation-log'
 
 const announcementId = '11111111-1111-4111-8111-111111111111'
@@ -94,7 +93,6 @@ const createBodyWithTargets = {
 const jsonHeaders = { 'content-type': 'application/json' }
 
 const mocks = vi.hoisted(() => {
-  const accessMiddleware = vi.fn(async (_c: Context, next: Next) => next())
   const service = {
     archive: vi.fn(),
     create: vi.fn(),
@@ -107,23 +105,25 @@ const mocks = vi.hoisted(() => {
   }
 
   return {
-    accessMiddleware,
     createAnnouncementService: vi.fn(() => service),
-    requireAccess: vi.fn<typeof requireAccess>(() => accessMiddleware),
     service,
   }
 })
-
-vi.mock('../../../../src/middleware/access', () => ({
-  requireAccess: mocks.requireAccess,
-}))
 
 vi.mock('../../../../src/modules/content/announcements/service', () => ({
   createAnnouncementService: mocks.createAnnouncementService,
 }))
 
-function createTestApp(events: OperationLogEvent[] = []) {
-  return createOperationLogRouteTestApp(events).route(
+function createTestApp(
+  events: OperationLogEvent[] = [],
+  accessCodes = [
+    'content:announcement:list',
+    'content:announcement:create',
+    'content:announcement:update',
+    'content:announcement:delete',
+  ],
+) {
+  return createOperationLogRouteTestApp(events, { accessCodes }).route(
     '/api/content/announcements',
     createAnnouncementRoutes({} as never),
   )
@@ -133,7 +133,6 @@ describe('announcement routes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     Object.values(mocks.service).forEach((mock) => mock.mockReset())
-    mocks.requireAccess.mockReturnValue(mocks.accessMiddleware)
     mocks.createAnnouncementService.mockReturnValue(mocks.service)
     mocks.service.list.mockResolvedValue(listResponse)
     mocks.service.get.mockResolvedValue(announcement)
@@ -150,13 +149,13 @@ describe('announcement routes', () => {
   })
 
   it.each([
-    { method: 'GET', path: '', access: 'list', status: 200 },
-    { method: 'GET', path: '/target-options', access: 'list', status: 200 },
-    { method: 'GET', path: `/${announcementId}`, access: 'list', status: 200 },
+    { method: 'GET', path: '', access: ['list'], status: 200 },
+    { method: 'GET', path: '/target-options', access: ['list'], status: 200 },
+    { method: 'GET', path: `/${announcementId}`, access: ['list'], status: 200 },
     {
       method: 'POST',
       path: '',
-      access: 'create',
+      access: ['create'],
       status: 201,
       body: createBody,
       action: 'create',
@@ -164,7 +163,7 @@ describe('announcement routes', () => {
     {
       method: 'PATCH',
       path: `/${announcementId}`,
-      access: 'update',
+      access: ['update', 'list'],
       status: 200,
       body: { title: 'Updated' },
       action: 'update',
@@ -172,43 +171,37 @@ describe('announcement routes', () => {
     {
       method: 'POST',
       path: `/${announcementId}/publish`,
-      access: 'update',
+      access: ['update', 'list'],
       status: 204,
       action: 'publish',
     },
     {
       method: 'POST',
       path: `/${announcementId}/archive`,
-      access: 'update',
+      access: ['update', 'list'],
       status: 204,
       action: 'archive',
     },
     {
       method: 'DELETE',
       path: `/${announcementId}`,
-      access: 'delete',
+      access: ['delete'],
       status: 204,
       action: 'delete',
     },
   ])(
     'requires the $access guard on $method $path before recording any operation',
     async ({ method, path, access, status, body, action }) => {
-      mocks.requireAccess.mockImplementation((code) => async (c, next) => {
-        if (c.req.header('x-test-access') !== code) return c.json({ message: '无权访问' }, 403)
-        await next()
-      })
       const events: OperationLogEvent[] = []
-      const app = createTestApp(events)
-      const request = (granted: string) =>
-        app.request(`/api/content/announcements${path}`, {
-          method,
-          ...(body ? { body: JSON.stringify(body) } : {}),
-          headers: { ...jsonHeaders, 'x-test-access': granted },
-        })
-      expect((await request('content:announcement:unrelated')).status).toBe(403)
+      const codes = access.map((action) => `content:announcement:${action}`)
+      const init = body === undefined ? { method } : jsonRequest(body, { method })
+      const request = (accessCodes: string[]) =>
+        createTestApp(events, accessCodes).request(`/api/content/announcements${path}`, init)
+
+      await expectMissingAccessDenied(codes, request)
       for (const service of Object.values(mocks.service)) expect(service).not.toHaveBeenCalled()
       expect(events).toEqual([])
-      expect((await request(`content:announcement:${access}`)).status).toBe(status)
+      expect((await request(codes)).status).toBe(status)
       expect(events.map((event) => event.action)).toEqual(
         action === undefined ? [] : [`content:announcement:${action}`],
       )

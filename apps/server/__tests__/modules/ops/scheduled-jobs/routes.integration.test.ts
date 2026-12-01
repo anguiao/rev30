@@ -16,6 +16,7 @@ import {
   createTestScheduledJobService,
 } from '../../../helpers/app'
 import { createSystemAccessFixture } from '../../../helpers/auth'
+import { jsonRequest } from '../../../helpers/http'
 import type { OperationLogEvent } from '../../../../src/runtime/operation-log'
 import {
   ScheduledJobNotFoundError,
@@ -129,6 +130,10 @@ describe('scheduled job HTTP routes', () => {
         ],
         usernamePrefix: 'scheduled-job-operator',
       })
+      const editor = await createSystemAccessFixture(db, {
+        accessCodes: ['ops:scheduled-job:list', 'ops:scheduled-job:update'],
+        usernamePrefix: 'scheduled-job-editor',
+      })
       const events: OperationLogEvent[] = []
       const scheduler = createScheduler()
       const app = createApp(db, {
@@ -144,16 +149,21 @@ describe('scheduled job HTTP routes', () => {
           })
         ).status,
       ).toBe(403)
-      expect(
-        (
-          await app.request(`/api/ops/scheduled-jobs/${taskKey}/enabled`, {
-            method: 'PUT',
-            headers: { ...listOnly.authHeaders, 'content-type': 'application/json' },
-            body: JSON.stringify({ enabled: true }),
-          })
-        ).status,
-      ).toBe(403)
+      for (const { authHeaders } of [listOnly, operator]) {
+        const init = { method: 'PUT', headers: authHeaders }
+        const plan = await app.request(
+          `/api/ops/scheduled-jobs/${taskKey}`,
+          jsonRequest({ cronExpression: '@daily', timezone: 'UTC' }, init),
+        )
+        const enabled = await app.request(
+          `/api/ops/scheduled-jobs/${taskKey}/enabled`,
+          jsonRequest({ enabled: true }, init),
+        )
+        expect(plan.status).toBe(403)
+        expect(enabled.status).toBe(403)
+      }
       expect(scheduler.runManual).not.toHaveBeenCalled()
+      expect(scheduler.wake).not.toHaveBeenCalled()
 
       expect(
         (
@@ -192,14 +202,14 @@ describe('scheduled job HTTP routes', () => {
 
       const invalidPlan = await app.request(`/api/ops/scheduled-jobs/${taskKey}`, {
         method: 'PUT',
-        headers: { ...operator.authHeaders, 'content-type': 'application/json' },
+        headers: { ...editor.authHeaders, 'content-type': 'application/json' },
         body: JSON.stringify({ cronExpression: 'not cron', timezone: 'UTC' }),
       })
       expect(invalidPlan.status).toBe(400)
 
       const extraEnabledBody = await app.request(`/api/ops/scheduled-jobs/${taskKey}/enabled`, {
         method: 'PUT',
-        headers: { ...operator.authHeaders, 'content-type': 'application/json' },
+        headers: { ...editor.authHeaders, 'content-type': 'application/json' },
         body: JSON.stringify({ enabled: false, unexpected: true }),
       })
       expect(extraEnabledBody.status).toBe(400)
@@ -226,7 +236,7 @@ describe('scheduled job HTTP routes', () => {
       vi.setSystemTime(new Date('2026-08-25T12:00:00.000Z'))
 
       const operator = await createSystemAccessFixture(db, {
-        accessCodes: ['ops:scheduled-job:update'],
+        accessCodes: ['ops:scheduled-job:list', 'ops:scheduled-job:update'],
       })
       const app = createApp(db)
       const repository = createScheduledJobRepository(db)
@@ -262,7 +272,11 @@ describe('scheduled job HTTP routes', () => {
     'passes the current user, wakes after plan update, and records command actions',
     async ({ db }) => {
       const operator = await createSystemAccessFixture(db, {
-        accessCodes: ['ops:scheduled-job:update', 'ops:scheduled-job:execute'],
+        accessCodes: [
+          'ops:scheduled-job:list',
+          'ops:scheduled-job:update',
+          'ops:scheduled-job:execute',
+        ],
         usernamePrefix: 'scheduled-job-command',
       })
       const events: OperationLogEvent[] = []
@@ -310,7 +324,7 @@ describe('scheduled job HTTP routes', () => {
     'toggles enabled state without cancelling the active run and records both actions',
     async ({ db }) => {
       const operator = await createSystemAccessFixture(db, {
-        accessCodes: ['ops:scheduled-job:update'],
+        accessCodes: ['ops:scheduled-job:list', 'ops:scheduled-job:update'],
         usernamePrefix: 'scheduled-job-toggle',
       })
       const runId = '20000000-0000-4000-8000-000000000010'

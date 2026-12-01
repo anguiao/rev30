@@ -122,7 +122,7 @@ export function createDictionaryRoutes(database: Db) {
     )
     .put(
       '/:id',
-      requireAccess('system:dictionary:update'),
+      requireAccess('system:dictionary:update', 'system:dictionary:list'),
       dictionaryIdValidator,
       dictionaryUpdateBodyValidator,
       (c, next) =>

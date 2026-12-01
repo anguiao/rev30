@@ -110,6 +110,7 @@ describe('resource routes', () => {
           'system:user:delete',
           'system:user:reset-password',
           'system:resource:create',
+          'system:resource:list',
           'system:resource:update',
           'system:resource:delete',
         ],

@@ -97,7 +97,7 @@ export function createScheduledJobRoutes(service: ScheduledJobService) {
     )
     .put(
       '/:taskKey',
-      requireAccess('ops:scheduled-job:update'),
+      requireAccess('ops:scheduled-job:update', 'ops:scheduled-job:list'),
       scheduledJobPathValidator,
       scheduledJobPlanBodyValidator,
       (c, next) =>
@@ -112,7 +112,7 @@ export function createScheduledJobRoutes(service: ScheduledJobService) {
     )
     .put(
       '/:taskKey/enabled',
-      requireAccess('ops:scheduled-job:update'),
+      requireAccess('ops:scheduled-job:update', 'ops:scheduled-job:list'),
       scheduledJobPathValidator,
       scheduledJobEnabledBodyValidator,
       (c, next) =>

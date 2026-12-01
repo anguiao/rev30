@@ -149,7 +149,7 @@ export function createRoleRoutes(database: Db) {
     )
     .patch(
       '/:id',
-      requireAccess('system:role:update'),
+      requireAccess('system:role:update', 'system:role:list'),
       roleIdValidator,
       roleUpdateBodyValidator,
       (c, next) =>

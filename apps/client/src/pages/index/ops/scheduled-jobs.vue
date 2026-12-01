@@ -366,14 +366,14 @@ const columns: DataTableColumns<ScheduledJobListItem> = [
         }),
         renderTableActionButton({
           label: '编辑',
-          accessCode: 'ops:scheduled-job:update',
+          accessCode: ['ops:scheduled-job:update', 'ops:scheduled-job:list'],
           dataTest: 'scheduled-job-edit',
           disabled: actionDisabled,
           onClick: () => openScheduledJobFormDrawer(job.taskKey),
         }),
         renderTableActionButton({
           label: job.enabled ? '禁用' : '启用',
-          accessCode: 'ops:scheduled-job:update',
+          accessCode: ['ops:scheduled-job:update', 'ops:scheduled-job:list'],
           type: job.enabled ? 'warning' : 'success',
           dataTest: job.enabled ? 'scheduled-job-disable' : 'scheduled-job-enable',
           disabled: actionDisabled,

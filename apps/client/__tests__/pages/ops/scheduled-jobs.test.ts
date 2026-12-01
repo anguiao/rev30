@@ -190,7 +190,7 @@ describe('scheduled jobs page', () => {
     stubPreferredDark(false)
   })
 
-  it('renders current and latest states and keeps each permission independent', async () => {
+  it('renders current and latest states and checks action permissions for listed jobs', async () => {
     const { wrapper } = await mountPage()
     await flushPromises()
 
@@ -226,6 +226,18 @@ describe('scheduled jobs page', () => {
       }
     }
   })
+
+  it.each(['ops:scheduled-job:list', 'ops:scheduled-job:update'])(
+    'hides plan editing and the enable toggle with only %s',
+    async (code) => {
+      const { wrapper } = await mountPage([code])
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('认证会话清理')
+      expect(wrapper.find('[data-test="scheduled-job-edit"]').exists()).toBe(false)
+      expect(wrapper.find('[data-test="scheduled-job-disable"]').exists()).toBe(false)
+    },
+  )
 
   it('formats the next run in the configured task timezone', async () => {
     listMock.mockResolvedValue([

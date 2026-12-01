@@ -203,7 +203,7 @@ export function createCustomIconSetRoutes(database: Db) {
     )
     .patch(
       '/:prefix/icons/:name',
-      requireAccess('content:icon-set:update'),
+      requireAccess('content:icon-set:update', 'content:icon-set:list'),
       customIconParamValidator,
       customIconUpdateBodyValidator,
       (c, next) =>
@@ -262,7 +262,7 @@ export function createCustomIconSetRoutes(database: Db) {
     })
     .patch(
       '/:prefix',
-      requireAccess('content:icon-set:update'),
+      requireAccess('content:icon-set:update', 'content:icon-set:list'),
       iconSetParamValidator,
       iconSetUpdateBodyValidator,
       (c, next) =>

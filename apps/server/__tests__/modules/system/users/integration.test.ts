@@ -318,7 +318,12 @@ describe('user routes', () => {
     async ({ db: database }) => {
       const adminApp = await createTestApp(database)
       const actor = await createSystemAccessFixture(database, {
-        accessCodes: ['system:user:update', 'system:user:delete', 'system:user:reset-password'],
+        accessCodes: [
+          'system:user:list',
+          'system:user:update',
+          'system:user:delete',
+          'system:user:reset-password',
+        ],
         usernamePrefix: 'limited-account-manager',
       })
       const app = await createTestApp(database, actor.authHeaders)

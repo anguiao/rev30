@@ -67,7 +67,7 @@ export function createConfigRoutes(database: Db) {
     })
     .put(
       '/:key',
-      requireAccess('system:config:update'),
+      requireAccess('system:config:update', 'system:config:list'),
       configKeyValidator,
       configUpdateBodyValidator,
       (c, next) =>

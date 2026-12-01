@@ -56,7 +56,10 @@ const auth = useAuthStore()
 const sourceName = computed(() => (props.source === 'builtin' ? '内置' : '自定义'))
 const selectedSet = ref<BuiltinIconSetItem | CustomIconSet | null>(null)
 const selectedPrefix = computed(() => selectedSet.value?.prefix ?? null)
-const canEditIcon = computed(() => props.source === 'custom' && auth.can('content:icon-set:update'))
+const canEdit = computed(
+  () =>
+    props.source === 'custom' && auth.canAll(['content:icon-set:update', 'content:icon-set:list']),
+)
 const canDeleteIcon = computed(
   () => props.source === 'custom' && auth.can('content:icon-set:delete'),
 )
@@ -290,7 +293,7 @@ function confirmDeleteIcon(icon: IconItem) {
               </button>
               <div v-if="source === 'custom'" class="flex shrink-0 items-center">
                 <NButton
-                  v-can="'content:icon-set:update'"
+                  v-if="canEdit"
                   quaternary
                   circle
                   size="tiny"
@@ -393,7 +396,7 @@ function confirmDeleteIcon(icon: IconItem) {
             v-if="icons.length > 0"
             :icons="icons"
             :scope="selectedSet === null ? 'all' : 'single'"
-            :editable="canEditIcon"
+            :editable="canEdit"
             :deletable="canDeleteIcon"
             @copy="copy($event, '已复制图标名称')"
             @copy-svg="copy($event, '已复制 SVG')"

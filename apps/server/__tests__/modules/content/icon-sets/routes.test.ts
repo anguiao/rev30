@@ -26,6 +26,7 @@ import { createApp } from '../../../helpers/app'
 import type { AppType } from '../../../../src/app'
 import type { OperationLogEvent } from '../../../../src/runtime/operation-log'
 import { createSystemAccessFixture } from '../../../helpers/auth'
+import { jsonRequest } from '../../../helpers/http'
 import { dbTest } from '../../../fixtures/database'
 import {
   builtinSearchFacts,
@@ -687,6 +688,24 @@ describe('icon set routes', () => {
 
     expect(oversizedRequestResponse.status).toBe(413)
     expect(await oversizedRequestResponse.json()).toEqual({ message: '请求体过大' })
+  })
+
+  dbTest('requires both list and update access to edit sets and icons', async ({ db }) => {
+    const app = createApp(db)
+    for (const code of ['content:icon-set:list', 'content:icon-set:update']) {
+      const { authHeaders } = await createSystemAccessFixture(db, { accessCodes: [code] })
+      const init = { method: 'PATCH', headers: authHeaders }
+      const set = await app.request(
+        '/api/content/icon-sets/custom/acme',
+        jsonRequest({ name: 'Acme Icons' }, init),
+      )
+      const icon = await app.request(
+        '/api/content/icon-sets/custom/acme/icons/logo',
+        jsonRequest({ name: 'mark' }, init),
+      )
+      expect(set.status).toBe(403)
+      expect(icon.status).toBe(403)
+    }
   })
 
   dbTest(

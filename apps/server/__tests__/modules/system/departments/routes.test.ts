@@ -1,4 +1,3 @@
-import type { Context, Next } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEPARTMENT_STATUS_ENABLED,
@@ -6,8 +5,8 @@ import {
   type Department,
 } from '@rev30/contracts'
 import type { createDepartmentService } from '../../../../src/modules/system/departments/service'
-import type { requireAccess } from '../../../../src/middleware/access'
 import { createDepartmentRoutes } from '../../../../src/modules/system/departments/routes'
+import { expectMissingAccessDenied, jsonRequest } from '../../../helpers/http'
 import { createOperationLogRouteTestApp } from '../../../helpers/operation-log'
 
 type DepartmentService = ReturnType<typeof createDepartmentService>
@@ -25,7 +24,6 @@ const department = {
 } satisfies Department
 
 const mocks = vi.hoisted(() => {
-  const accessMiddleware = vi.fn(async (_c: Context, next: Next) => next())
   const service = {
     create: vi.fn<DepartmentService['create']>(),
     delete: vi.fn<DepartmentService['delete']>(),
@@ -37,23 +35,24 @@ const mocks = vi.hoisted(() => {
   }
 
   return {
-    accessMiddleware,
     createDepartmentService: vi.fn(() => service),
-    requireAccess: vi.fn<typeof requireAccess>(() => accessMiddleware),
     service,
   }
 })
-
-vi.mock('../../../../src/middleware/access', () => ({
-  requireAccess: mocks.requireAccess,
-}))
 
 vi.mock('../../../../src/modules/system/departments/service', () => ({
   createDepartmentService: mocks.createDepartmentService,
 }))
 
-function createTestApp() {
-  return createOperationLogRouteTestApp([]).route(
+function createTestApp(
+  accessCodes = [
+    'system:department:list',
+    'system:department:create',
+    'system:department:update',
+    'system:department:delete',
+  ],
+) {
+  return createOperationLogRouteTestApp([], { accessCodes }).route(
     '/api/system/departments',
     createDepartmentRoutes({} as never),
   )
@@ -63,7 +62,6 @@ describe('department routes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     Object.values(mocks.service).forEach((mock) => mock.mockReset())
-    mocks.requireAccess.mockReturnValue(mocks.accessMiddleware)
     mocks.createDepartmentService.mockReturnValue(mocks.service)
     mocks.service.list.mockResolvedValue({ list: [department], total: 1, page: 2, pageSize: 5 })
     mocks.service.tree.mockResolvedValue([{ ...department, children: [] }])
@@ -77,14 +75,14 @@ describe('department routes', () => {
   })
 
   it.each([
-    ['', 'GET', 'system:department:list', 'list', null, 200],
-    ['/tree', 'GET', 'system:department:list', 'tree', null, 200],
-    ['/options/tree', 'GET', 'system:department:list', 'treeOptions', null, 200],
-    [`/${departmentId}`, 'GET', 'system:department:list', 'get', null, 200],
+    ['', 'GET', ['system:department:list'], 'list', null, 200],
+    ['/tree', 'GET', ['system:department:list'], 'tree', null, 200],
+    ['/options/tree', 'GET', ['system:department:list'], 'treeOptions', null, 200],
+    [`/${departmentId}`, 'GET', ['system:department:list'], 'get', null, 200],
     [
       '',
       'POST',
-      'system:department:create',
+      ['system:department:create'],
       'create',
       { name: 'Engineering', code: 'engineering' },
       201,
@@ -92,43 +90,25 @@ describe('department routes', () => {
     [
       `/${departmentId}`,
       'PATCH',
-      'system:department:update',
+      ['system:department:update', 'system:department:list'],
       'update',
       { name: 'Platform Engineering' },
       200,
     ],
-    [`/${departmentId}`, 'DELETE', 'system:department:delete', 'delete', null, 204],
+    [`/${departmentId}`, 'DELETE', ['system:department:delete'], 'delete', null, 204],
   ] as const)(
     'executes the required access guard for %s %s',
-    async (path, method, code, service, body, status) => {
-      mocks.requireAccess.mockImplementation((requiredAccess) => async (c, next) => {
-        if (c.req.header('x-test-access') !== requiredAccess) {
-          return c.json({ requiredAccess }, 403)
-        }
-        await next()
-      })
-      const app = createTestApp()
-      const request = {
-        method,
-        ...(body === null
-          ? {}
-          : {
-              body: JSON.stringify(body),
-              headers: { 'content-type': 'application/json' },
-            }),
-      }
+    async (path, method, codes, service, body, status) => {
+      const init = body === null ? { method } : jsonRequest(body, { method })
+      const request = (accessCodes: string[]) =>
+        createTestApp(accessCodes).request(`/api/system/departments${path}`, init)
 
-      const denied = await app.request(`/api/system/departments${path}`, request)
-      expect(denied.status).toBe(403)
-      expect(await denied.json()).toEqual({ requiredAccess: code })
+      await expectMissingAccessDenied(codes, request)
       for (const serviceMock of Object.values(mocks.service)) {
         expect(serviceMock).not.toHaveBeenCalled()
       }
 
-      const allowed = await app.request(`/api/system/departments${path}`, {
-        ...request,
-        headers: { ...request.headers, 'x-test-access': code },
-      })
+      const allowed = await request([...codes])
       expect(allowed.status).toBe(status)
       expect(mocks.service[service]).toHaveBeenCalledOnce()
     },

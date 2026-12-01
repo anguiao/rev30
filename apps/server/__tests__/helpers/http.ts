@@ -28,3 +28,13 @@ export async function expectJsonResponse(
     expect(await response.json()).toEqual(expected.body)
   }
 }
+
+export async function expectMissingAccessDenied(
+  requiredCodes: readonly string[],
+  request: (accessCodes: string[]) => Response | Promise<Response>,
+) {
+  for (const missing of requiredCodes) {
+    const response = await request(requiredCodes.filter((code) => code !== missing))
+    await expectJsonResponse(response, { status: 403, body: { message: '无权访问' } })
+  }
+}

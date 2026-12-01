@@ -139,7 +139,7 @@ export function createDepartmentRoutes(database: Db) {
     )
     .patch(
       '/:id',
-      requireAccess('system:department:update'),
+      requireAccess('system:department:update', 'system:department:list'),
       departmentIdValidator,
       departmentUpdateBodyValidator,
       (c, next) =>

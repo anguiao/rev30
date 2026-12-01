@@ -148,7 +148,7 @@ export function createAnnouncementRoutes(database: Db) {
     )
     .patch(
       '/:id',
-      requireAccess('content:announcement:update'),
+      requireAccess('content:announcement:update', 'content:announcement:list'),
       announcementIdValidator,
       announcementUpdateBodyValidator,
       (c, next) =>
@@ -165,7 +165,7 @@ export function createAnnouncementRoutes(database: Db) {
     )
     .post(
       '/:id/publish',
-      requireAccess('content:announcement:update'),
+      requireAccess('content:announcement:update', 'content:announcement:list'),
       announcementIdValidator,
       (c, next) =>
         operationLog(c, next, 'content:announcement:publish', () => ({
@@ -181,7 +181,7 @@ export function createAnnouncementRoutes(database: Db) {
     )
     .post(
       '/:id/archive',
-      requireAccess('content:announcement:update'),
+      requireAccess('content:announcement:update', 'content:announcement:list'),
       announcementIdValidator,
       (c, next) =>
         operationLog(c, next, 'content:announcement:archive', () => ({

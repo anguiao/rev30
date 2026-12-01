@@ -1,4 +1,3 @@
-import type { Context, Next } from 'hono'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   RESOURCE_TYPE_ACTION,
@@ -8,10 +7,10 @@ import {
   type Role,
 } from '@rev30/contracts'
 import type { createRoleService } from '../../../../src/modules/system/roles/service'
-import type { requireAccess } from '../../../../src/middleware/access'
 import { RoleConflictError } from '../../../../src/modules/system/roles/errors'
 import { createRoleRoutes } from '../../../../src/modules/system/roles/routes'
 import type { OperationLogEvent } from '../../../../src/runtime/operation-log'
+import { expectMissingAccessDenied, jsonRequest } from '../../../helpers/http'
 import { createOperationLogRouteTestApp } from '../../../helpers/operation-log'
 
 type RoleService = ReturnType<typeof createRoleService>
@@ -20,7 +19,12 @@ const roleId = '33333333-3333-4333-8333-333333333333'
 const resourceId = '44444444-4444-4444-8444-444444444444'
 const actorId = '55555555-5555-4555-8555-555555555555'
 const userAccess = {
-  accessCodes: ['system:role:create', 'system:role:update'],
+  accessCodes: [
+    'system:role:list',
+    'system:role:create',
+    'system:role:update',
+    'system:role:delete',
+  ],
   isAdmin: false,
 }
 const actor = {
@@ -56,7 +60,6 @@ const role = {
 } satisfies Role
 
 const mocks = vi.hoisted(() => {
-  const accessMiddleware = vi.fn(async (_c: Context, next: Next) => next())
   const service = {
     create: vi.fn<RoleService['create']>(),
     delete: vi.fn<RoleService['delete']>(),
@@ -67,23 +70,17 @@ const mocks = vi.hoisted(() => {
   }
 
   return {
-    accessMiddleware,
     createRoleService: vi.fn(() => service),
-    requireAccess: vi.fn<typeof requireAccess>(() => accessMiddleware),
     service,
   }
 })
-
-vi.mock('../../../../src/middleware/access', () => ({
-  requireAccess: mocks.requireAccess,
-}))
 
 vi.mock('../../../../src/modules/system/roles/service', () => ({
   createRoleService: mocks.createRoleService,
 }))
 
-function createTestApp(events: OperationLogEvent[] = []) {
-  return createOperationLogRouteTestApp(events, { ...userAccess, currentUser: actor }).route(
+function createTestApp(events: OperationLogEvent[] = [], accessCodes = userAccess.accessCodes) {
+  return createOperationLogRouteTestApp(events, { accessCodes, currentUser: actor }).route(
     '/api/system/roles',
     createRoleRoutes({} as never),
   )
@@ -93,7 +90,6 @@ describe('role routes', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     Object.values(mocks.service).forEach((mock) => mock.mockReset())
-    mocks.requireAccess.mockReturnValue(mocks.accessMiddleware)
     mocks.createRoleService.mockReturnValue(mocks.service)
     mocks.service.list.mockResolvedValue({
       list: [{ ...role, userCount: 0 }],
@@ -116,43 +112,34 @@ describe('role routes', () => {
   })
 
   it.each([
-    ['', 'GET', 'system:role:list', 'list', null, 200],
-    ['/options', 'GET', 'system:role:list', 'options', null, 200],
-    [`/${roleId}`, 'GET', 'system:role:list', 'get', null, 200],
-    ['', 'POST', 'system:role:create', 'create', { name: 'Operator', code: 'operator' }, 201],
-    [`/${roleId}`, 'PATCH', 'system:role:update', 'update', { name: 'Updated Operator' }, 200],
-    [`/${roleId}`, 'DELETE', 'system:role:delete', 'delete', null, 204],
+    ['', 'GET', ['system:role:list'], 'list', null, 200],
+    ['/options', 'GET', ['system:role:list'], 'options', null, 200],
+    [`/${roleId}`, 'GET', ['system:role:list'], 'get', null, 200],
+    ['', 'POST', ['system:role:create'], 'create', { name: 'Operator', code: 'operator' }, 201],
+    [
+      `/${roleId}`,
+      'PATCH',
+      ['system:role:update', 'system:role:list'],
+      'update',
+      { name: 'Updated Operator' },
+      200,
+    ],
+    [`/${roleId}`, 'DELETE', ['system:role:delete'], 'delete', null, 204],
   ] as const)(
     'executes the required access guard for %s %s',
-    async (path, method, code, service, body, status) => {
-      mocks.requireAccess.mockImplementation((requiredAccess) => async (c, next) => {
-        if (c.req.header('x-test-access') !== requiredAccess) {
-          return c.json({ requiredAccess }, 403)
-        }
-        await next()
-      })
-      const app = createTestApp()
-      const request = {
-        method,
-        ...(body === null
-          ? {}
-          : {
-              body: JSON.stringify(body),
-              headers: { 'content-type': 'application/json' },
-            }),
-      }
+    async (path, method, codes, service, body, status) => {
+      const events: OperationLogEvent[] = []
+      const init = body === null ? { method } : jsonRequest(body, { method })
+      const request = (accessCodes: string[]) =>
+        createTestApp(events, accessCodes).request(`/api/system/roles${path}`, init)
 
-      const denied = await app.request(`/api/system/roles${path}`, request)
-      expect(denied.status).toBe(403)
-      expect(await denied.json()).toEqual({ requiredAccess: code })
+      await expectMissingAccessDenied(codes, request)
       for (const serviceMock of Object.values(mocks.service)) {
         expect(serviceMock).not.toHaveBeenCalled()
       }
+      expect(events).toEqual([])
 
-      const allowed = await app.request(`/api/system/roles${path}`, {
-        ...request,
-        headers: { ...request.headers, 'x-test-access': code },
-      })
+      const allowed = await request([...codes])
       expect(allowed.status).toBe(status)
       expect(mocks.service[service]).toHaveBeenCalledOnce()
     },

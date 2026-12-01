@@ -705,23 +705,27 @@ describe('icon sets page', () => {
     },
   )
 
-  it('hides custom icon edit and delete actions without update or delete permission', async () => {
-    listCustomIconSetsMock.mockResolvedValue(customIconSetsResponse)
-    listCustomIconsMock.mockResolvedValue(customIconsResponse)
-    const { wrapper } = await mountIconSetsPage({
-      ...authSession,
-      accessCodes: ['content:icon-set:list', 'content:icon-set:create'],
-    })
-    await flushPromises()
+  it.each(['content:icon-set:list', 'content:icon-set:update'])(
+    'hides set and icon editing when the caller only has %s and create access',
+    async (code) => {
+      listCustomIconSetsMock.mockResolvedValue(customIconSetsResponse)
+      listCustomIconsMock.mockResolvedValue(customIconsResponse)
+      const { wrapper } = await mountIconSetsPage({
+        ...authSession,
+        accessCodes: [code, 'content:icon-set:create'],
+      })
+      await flushPromises()
 
-    await wrapper.get('[data-test="icon-sets-tab-custom"]').trigger('click')
-    await flushPromises()
+      await wrapper.get('[data-test="icon-sets-tab-custom"]').trigger('click')
+      await flushPromises()
 
-    expect(wrapper.find('button[aria-label="复制图标名称"]').exists()).toBe(true)
-    expect(wrapper.find('button[aria-label="复制 SVG"]').exists()).toBe(true)
-    expect(wrapper.find('button[aria-label="编辑图标"]').exists()).toBe(false)
-    expect(wrapper.find('button[aria-label="删除图标"]').exists()).toBe(false)
-  })
+      expect(wrapper.find('button[aria-label="复制图标名称"]').exists()).toBe(true)
+      expect(wrapper.find('button[aria-label="复制 SVG"]').exists()).toBe(true)
+      expect(wrapper.find('button[aria-label="编辑图标集"]').exists()).toBe(false)
+      expect(wrapper.find('button[aria-label="编辑图标"]').exists()).toBe(false)
+      expect(wrapper.find('button[aria-label="删除图标"]').exists()).toBe(false)
+    },
+  )
 
   it('refreshes loaded pages after editing a custom icon name and keywords', async () => {
     const renamedIcon = {

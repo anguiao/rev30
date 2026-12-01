@@ -180,7 +180,7 @@ export function createUserRoutes(database: Db) {
     )
     .patch(
       '/:id',
-      requireAccess('system:user:update'),
+      requireAccess('system:user:update', 'system:user:list'),
       userIdValidator,
       userUpdateBodyValidator,
       (c, next) =>

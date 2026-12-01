@@ -2,6 +2,7 @@ import { subMilliseconds } from '@rev30/utils'
 import { lte } from 'drizzle-orm'
 import type { Db } from '../../../db'
 import { opsOperationLogs } from '../../../db/schema'
+import { getDeletedRowCount } from '../../../db/utils'
 
 export async function cleanupOperationLogs(database: Db, retentionMs: number): Promise<number> {
   const cutoff = subMilliseconds(new Date(), retentionMs)
@@ -10,10 +11,9 @@ export async function cleanupOperationLogs(database: Db, retentionMs: number): P
     return 0
   }
 
-  const deleted = await database
+  const result = await database
     .delete(opsOperationLogs)
     .where(lte(opsOperationLogs.createdAt, cutoff))
-    .returning()
 
-  return deleted.length
+  return getDeletedRowCount(result)
 }

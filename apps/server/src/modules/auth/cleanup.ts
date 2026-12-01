@@ -2,6 +2,7 @@ import { subMilliseconds, subSeconds } from '@rev30/utils'
 import { and, isNotNull, isNull, lte, or } from 'drizzle-orm'
 import type { Db } from '../../db'
 import { authPasswordAttemptBuckets, authSessions } from '../../db/schema'
+import { getDeletedRowCount } from '../../db/utils'
 import { readNumberConfigValue } from '../system/configs/values'
 
 export async function cleanupAuthSessions(
@@ -10,7 +11,7 @@ export async function cleanupAuthSessions(
 ): Promise<number> {
   const now = new Date()
   const revokedCutoff = subMilliseconds(now, revokedRetentionMs)
-  const deleted = await database
+  const result = await database
     .delete(authSessions)
     .where(
       or(
@@ -18,9 +19,8 @@ export async function cleanupAuthSessions(
         and(isNotNull(authSessions.revokedAt), lte(authSessions.revokedAt, revokedCutoff)),
       ),
     )
-    .returning()
 
-  return deleted.length
+  return getDeletedRowCount(result)
 }
 
 export async function cleanupAuthPasswordAttemptBuckets(
@@ -31,7 +31,7 @@ export async function cleanupAuthPasswordAttemptBuckets(
   const cutoff = subMilliseconds(now, retentionMs)
   const windowSeconds = await readNumberConfigValue(database, 'auth.loginFailureWindowSeconds')
   const windowCutoff = subSeconds(now, windowSeconds)
-  const deleted = await database
+  const result = await database
     .delete(authPasswordAttemptBuckets)
     .where(
       or(
@@ -46,7 +46,6 @@ export async function cleanupAuthPasswordAttemptBuckets(
         ),
       ),
     )
-    .returning()
 
-  return deleted.length
+  return getDeletedRowCount(result)
 }

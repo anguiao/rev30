@@ -662,6 +662,59 @@ describe('attachment cleanup', () => {
   )
 
   dbTest(
+    'cleans expired upload sessions in batches using the cutoff at the start of the run',
+    async ({ db: database }) => {
+      vi.useFakeTimers()
+      const cutoff = new Date('2026-07-06T00:00:00.000Z')
+      vi.setSystemTime(cutoff)
+
+      const storage = new LocalAttachmentStorage(await createTempRoot())
+      const createdAt = new Date(cutoff.getTime() - dayMs)
+      const pendingSession = {
+        originalName: 'batch.png',
+        expectedSize: 1,
+        usage: 'cleanup',
+        createdBy: await createUser(database),
+        createdAt,
+        updatedAt: createdAt,
+        expiresAt: cutoff,
+      }
+      const activeId = randomUUID()
+      const activeExpiresAt = new Date(cutoff.getTime() + 1_000)
+      await database.insert(attachmentUploadSessions).values([
+        {
+          ...pendingSession,
+          state: 'stored',
+          storageProvider: storage.provider,
+          storageKey: 'uploads/batch.png',
+          mimeType: 'image/png',
+          extension: 'png',
+          storedSize: 1,
+          checksum: 'checksum',
+          storedAt: createdAt,
+          expiresAt: new Date(cutoff.getTime() - 1_000),
+        },
+        ...Array.from({ length: 200 }, () => pendingSession),
+        { ...pendingSession, id: activeId, expiresAt: activeExpiresAt },
+      ])
+
+      let remainingDuringFileDeletion: number | undefined
+      vi.spyOn(storage, 'delete').mockImplementationOnce(async () => {
+        remainingDuringFileDeletion = await database.$count(attachmentUploadSessions)
+        vi.setSystemTime(activeExpiresAt)
+      })
+
+      await expect(
+        cleanupExpiredAttachmentUploadSessions(database, storage, cleanupOptions()),
+      ).resolves.toEqual({ deletedCount: 201, failedCount: 0 })
+      expect(remainingDuringFileDeletion).toBe(2)
+      await expect(
+        database.select({ id: attachmentUploadSessions.id }).from(attachmentUploadSessions),
+      ).resolves.toEqual([{ id: activeId }])
+    },
+  )
+
+  dbTest(
     'keeps storage across expiry while a stored session is handed off to attachment metadata',
     async ({ db: database }) => {
       vi.useFakeTimers()

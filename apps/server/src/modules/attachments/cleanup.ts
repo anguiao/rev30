@@ -1,6 +1,6 @@
 import { ATTACHMENT_CLEANUP_POLICY_UNREFERENCED } from '@rev30/contracts'
 import { subMilliseconds } from '@rev30/utils'
-import { and, asc, eq, isNull, like, lte, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, like, lte, sql } from 'drizzle-orm'
 import { unionAll } from 'drizzle-orm/pg-core'
 import type { Logger } from 'pino'
 import type { Db } from '../../db'
@@ -141,32 +141,48 @@ export async function cleanupExpiredAttachmentUploadSessions(
   options: AttachmentCleanupOptions,
 ): Promise<AttachmentCleanupResult> {
   const { signal } = options
-  signal.throwIfAborted()
-  const expiredSessions = await database
-    .delete(attachmentUploadSessions)
-    .where(lte(attachmentUploadSessions.expiresAt, new Date()))
-    .returning()
-  signal.throwIfAborted()
+  const cutoff = new Date()
+  const batchSize = 200
+  const expiredSessionIds = database
+    .select({ id: attachmentUploadSessions.id })
+    .from(attachmentUploadSessions)
+    .where(lte(attachmentUploadSessions.expiresAt, cutoff))
+    .orderBy(asc(attachmentUploadSessions.expiresAt), asc(attachmentUploadSessions.id))
+    .limit(batchSize)
+    .for('update')
+  const result: AttachmentCleanupResult = { deletedCount: 0, failedCount: 0 }
 
-  const result: AttachmentCleanupResult = {
-    deletedCount: expiredSessions.length,
-    failedCount: 0,
-  }
-  for (const session of expiredSessions) {
-    if (!session.storageKey || session.storageProvider !== storage.provider) {
-      continue
+  while (true) {
+    signal.throwIfAborted()
+    const expiredSessions = await database
+      .delete(attachmentUploadSessions)
+      .where(inArray(attachmentUploadSessions.id, expiredSessionIds))
+      .returning({
+        id: attachmentUploadSessions.id,
+        storageProvider: attachmentUploadSessions.storageProvider,
+        storageKey: attachmentUploadSessions.storageKey,
+      })
+    signal.throwIfAborted()
+
+    result.deletedCount += expiredSessions.length
+    for (const session of expiredSessions) {
+      if (!session.storageKey || session.storageProvider !== storage.provider) {
+        continue
+      }
+
+      if (
+        !(await deleteAttachmentStorageObject(storage, session.storageKey, options, {
+          uploadId: session.id,
+        }))
+      ) {
+        result.failedCount += 1
+      }
     }
 
-    if (
-      !(await deleteAttachmentStorageObject(storage, session.storageKey, options, {
-        uploadId: session.id,
-      }))
-    ) {
-      result.failedCount += 1
+    if (expiredSessions.length < batchSize) {
+      return result
     }
   }
-
-  return result
 }
 
 export async function cleanupUnreferencedAttachments(

@@ -12,20 +12,11 @@ export type ConfigSpec = {
   schema: z.ZodType
 }
 
-function integerSchema(message: string) {
-  return z.coerce.number(message).int(message)
-}
+const secondsPerDay = 24 * 60 * 60
 
-function positiveIntegerSchema(message: string) {
-  return integerSchema(message).positive(message)
-}
-
-function minIntegerSchema(minimum: number, message: string) {
-  return integerSchema(message).min(minimum, message)
-}
-
-function rangeIntegerSchema(minimum: number, maximum: number, message: string) {
-  return minIntegerSchema(minimum, message).max(maximum, message)
+function rangeIntegerSchema(minimum: number, maximum: number) {
+  const message = `配置值必须是 ${minimum} 到 ${maximum} 之间的整数`
+  return z.coerce.number(message).int(message).min(minimum, message).max(maximum, message)
 }
 
 export const configRegistry = [
@@ -35,7 +26,7 @@ export const configRegistry = [
     description: '登录按用户名、修改密码按用户分别累计的失败次数上限。',
     valueType: CONFIG_VALUE_TYPE_NUMBER,
     defaultValue: '5',
-    schema: rangeIntegerSchema(1, 20, '配置值必须是 1 到 20 之间的整数'),
+    schema: rangeIntegerSchema(1, 20),
   },
   {
     key: 'auth.loginFailureWindowSeconds',
@@ -43,7 +34,7 @@ export const configRegistry = [
     description: '登录或修改密码时累计验证失败次数的时间窗口。',
     valueType: CONFIG_VALUE_TYPE_NUMBER,
     defaultValue: '900',
-    schema: positiveIntegerSchema('配置值必须是正整数'),
+    schema: rangeIntegerSchema(1, secondsPerDay),
   },
   {
     key: 'auth.loginFailureLockSeconds',
@@ -51,7 +42,7 @@ export const configRegistry = [
     description: '达到失败次数上限后暂停对应操作的时长。',
     valueType: CONFIG_VALUE_TYPE_NUMBER,
     defaultValue: '900',
-    schema: positiveIntegerSchema('配置值必须是正整数'),
+    schema: rangeIntegerSchema(1, secondsPerDay),
   },
   {
     key: 'attachment.uploadSessionTtlSeconds',
@@ -59,7 +50,7 @@ export const configRegistry = [
     description: '创建附件上传会话后允许完成上传的时长。',
     valueType: CONFIG_VALUE_TYPE_NUMBER,
     defaultValue: '300',
-    schema: minIntegerSchema(60, '配置值必须是大于等于 60 的整数'),
+    schema: rangeIntegerSchema(60, secondsPerDay),
   },
   {
     key: 'attachment.contentUrlTtlSeconds',
@@ -67,7 +58,7 @@ export const configRegistry = [
     description: '签名附件访问链接创建后的有效时长。',
     valueType: CONFIG_VALUE_TYPE_NUMBER,
     defaultValue: '300',
-    schema: minIntegerSchema(60, '配置值必须是大于等于 60 的整数'),
+    schema: rangeIntegerSchema(60, 7 * secondsPerDay),
   },
 ] as const satisfies readonly ConfigSpec[]
 

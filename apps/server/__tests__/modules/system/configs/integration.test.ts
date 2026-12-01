@@ -163,4 +163,31 @@ describe('config routes', () => {
       message: '配置值必须是 1 到 20 之间的整数',
     })
   })
+
+  dbTest.for([
+    { key: 'auth.loginFailureWindowSeconds', min: 1, max: 86_400 },
+    { key: 'auth.loginFailureLockSeconds', min: 1, max: 86_400 },
+    { key: 'attachment.uploadSessionTtlSeconds', min: 60, max: 86_400 },
+    { key: 'attachment.contentUrlTtlSeconds', min: 60, max: 604_800 },
+  ])('enforces inclusive duration limits for $key', async ({ key, min, max }, { db }) => {
+    const app = await createTestApp(db)
+    const path = `/api/system/configs/${key}`
+
+    await updateConfig(app, key, String(min))
+    await updateConfig(app, key, String(max))
+
+    for (const value of new Set([max + 1, min - 1, -1, 0, min + 0.5])) {
+      const response = await app.request(
+        path,
+        jsonRequest({ customValue: String(value) }, { method: 'PUT' }),
+      )
+      await expectJsonResponse(response, {
+        status: 400,
+        body: { field: 'customValue', message: `配置值必须是 ${min} 到 ${max} 之间的整数` },
+      })
+    }
+
+    const saved = await app.request(path)
+    expect(await saved.json()).toMatchObject({ customValue: String(max), value: String(max) })
+  })
 })

@@ -320,46 +320,31 @@ describe('dictionary schemas', () => {
     })
   })
 
-  it('requires unique dictionary item values for create and update payloads', () => {
-    const duplicateCreate = dictionaryCreateSchema.safeParse({
-      code: 'gender',
-      name: '性别',
-      items: [
-        {
-          label: '男',
-          value: 'male',
-        },
-        {
-          label: '男性',
-          value: 'male',
-        },
-      ],
-    })
-
-    expectZodIssue(duplicateCreate, { message: '字典项值不能重复', path: ['items', 1, 'value'] })
-
-    const duplicateUpdate = dictionaryUpdateSchema.safeParse({
+  it.each([
+    { action: 'create', schema: dictionaryCreateSchema },
+    { action: 'update', schema: dictionaryUpdateSchema },
+  ])('marks every row of the first duplicated value on $action', ({ schema }) => {
+    const itemDefaults = { status: DICTIONARY_STATUS_ENABLED, sortOrder: 0 }
+    const result = schema.safeParse({
       code: 'gender',
       name: '性别',
       status: DICTIONARY_STATUS_ENABLED,
       sortOrder: 1,
       items: [
-        {
-          label: '男',
-          value: 'male',
-          status: DICTIONARY_STATUS_ENABLED,
-          sortOrder: 0,
-        },
-        {
-          label: '再来一个男',
-          value: 'male',
-          status: DICTIONARY_STATUS_DISABLED,
-          sortOrder: 1,
-        },
+        { ...itemDefaults, label: '男', value: 'male' },
+        { ...itemDefaults, label: '女', value: 'female' },
+        { ...itemDefaults, label: '女性', value: 'female' },
+        { ...itemDefaults, label: '男性', value: ' male ', status: DICTIONARY_STATUS_DISABLED },
+        { ...itemDefaults, label: '男士', value: 'male' },
       ],
     })
 
-    expectZodIssue(duplicateUpdate, { message: '字典项值不能重复', path: ['items', 1, 'value'] })
+    const error = expectZodIssue(result, { message: '字典项值不能重复' })
+    expect(error.issues.map((issue) => issue.path)).toEqual([
+      ['items', 0, 'value'],
+      ['items', 3, 'value'],
+      ['items', 4, 'value'],
+    ])
   })
 
   it('parses list query values and normalizes filters', () => {

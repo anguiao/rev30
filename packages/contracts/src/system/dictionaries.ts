@@ -42,7 +42,7 @@ function ensureUniqueDictionaryItems(
   input: { items: Array<{ value: string }> },
   context: z.RefinementCtx,
 ) {
-  const values = new Map<string, number[]>()
+  const indexesByValue = new Map<string, number[]>()
 
   for (const [index, item] of input.items.entries()) {
     const value = item.value.trim()
@@ -51,10 +51,15 @@ function ensureUniqueDictionaryItems(
       continue
     }
 
-    values.set(value, [...(values.get(value) ?? []), index])
+    const indexes = indexesByValue.get(value)
+    if (indexes) {
+      indexes.push(index)
+    } else {
+      indexesByValue.set(value, [index])
+    }
   }
 
-  for (const indexes of values.values()) {
+  for (const indexes of indexesByValue.values()) {
     if (indexes.length > 1) {
       for (const index of indexes) {
         context.addIssue({

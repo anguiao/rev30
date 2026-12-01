@@ -26,7 +26,7 @@ import { createApp } from '../../../helpers/app'
 import type { AppType } from '../../../../src/app'
 import type { OperationLogEvent } from '../../../../src/runtime/operation-log'
 import { createSystemAccessFixture } from '../../../helpers/auth'
-import { jsonRequest } from '../../../helpers/http'
+import { expectMissingAccessDenied, jsonRequest } from '../../../helpers/http'
 import { dbTest } from '../../../fixtures/database'
 import {
   builtinSearchFacts,
@@ -151,6 +151,63 @@ describe('icon set routes', () => {
       expect(readFile).not.toHaveBeenCalled()
       expect(await db.select().from(customIconSetIcons)).toEqual([])
       expect(events).toEqual([])
+    },
+  )
+
+  dbTest(
+    'permits create-only uploads to skip duplicates and checks replace access for the whole batch',
+    async ({ db }) => {
+      const app = createApp(db)
+      const creator = await createSystemAccessFixture(db, {
+        accessCodes: ['content:icon-set:create'],
+      })
+      const createdSet = await app.request(
+        '/api/content/icon-sets/custom',
+        jsonRequest(
+          { prefix: 'marks', name: 'Marks' },
+          { method: 'POST', headers: creator.authHeaders },
+        ),
+      )
+      expect(createdSet.status).toBe(201)
+
+      const path = '/api/content/icon-sets/custom/marks/icons'
+      const logo = new File([createSvg(16, createRect('#000'))], 'logo.svg')
+      const initial = new FormData()
+      initial.append('files', logo)
+      initial.append('files', logo)
+      const uploaded = await app.request(path, {
+        method: 'POST',
+        headers: creator.authHeaders,
+        body: initial,
+      })
+      expect(uploaded.status).toBe(200)
+      expect(await uploaded.json()).toMatchObject({
+        results: [
+          { status: 'created', icon: { name: 'logo' } },
+          { status: 'skipped', name: 'logo' },
+        ],
+      })
+      const originalIcons = await db.select().from(customIconSetIcons)
+
+      const replacement = new FormData()
+      replacement.set('duplicateStrategy', 'replace')
+      replacement.append('files', new File([createSvg(24, createRect('#222'))], 'new.svg'))
+      const newOnly = await app.request(path, {
+        method: 'POST',
+        headers: creator.authHeaders,
+        body: replacement,
+      })
+      expect(newOnly.status).toBe(403)
+
+      replacement.append('files', new File([createSvg(24, createRect('#222'))], 'logo.svg'))
+      await expectMissingAccessDenied(
+        ['content:icon-set:create', 'content:icon-set:list', 'content:icon-set:update'],
+        async (accessCodes) => {
+          const { authHeaders } = await createSystemAccessFixture(db, { accessCodes })
+          return app.request(path, { method: 'POST', headers: authHeaders, body: replacement })
+        },
+      )
+      expect(await db.select().from(customIconSetIcons)).toEqual(originalIcons)
     },
   )
 

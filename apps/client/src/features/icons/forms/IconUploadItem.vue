@@ -17,9 +17,10 @@ import IconKeywordsInput from './IconKeywordsInput.vue'
 const props = defineProps<{
   file: File
   result: CustomIconUploadResult | null
+  keywordError: string | null
   uploading: boolean
   disabled: boolean
-  keywordError: string | null
+  canReplace: boolean
 }>()
 const keywords = defineModel<string[] | undefined>('keywords', { required: true })
 const emit = defineEmits<{
@@ -30,11 +31,13 @@ const emit = defineEmits<{
 
 const previewUrl = useObjectUrl(() => props.file)
 const previewFailed = ref(false)
-const expanded = ref(false)
-const succeeded = computed(
-  () => props.result?.status === 'created' || props.result?.status === 'replaced',
+watch(
+  () => props.file,
+  () => {
+    previewFailed.value = false
+  },
 )
-const editable = computed(() => !props.disabled && !succeeded.value)
+
 const status = computed(() => (props.uploading ? 'uploading' : (props.result?.status ?? 'pending')))
 const statusTags = {
   pending: { label: '待上传', type: 'default' },
@@ -44,23 +47,27 @@ const statusTags = {
   skipped: { label: '已跳过', type: 'warning' },
   failed: { label: '上传失败', type: 'error' },
 } satisfies Record<typeof status.value, { label: string; type: TagProps['type'] }>
+const succeeded = computed(
+  () => props.result?.status === 'created' || props.result?.status === 'replaced',
+)
 
-const reselectFile: UploadOnChange = ({ file }) => {
-  if (file.file instanceof File && !props.disabled) emit('reselect', file.file)
-}
-
-watch(
-  () => props.file,
-  () => {
-    previewFailed.value = false
-  },
+const keywordsExpanded = ref(false)
+const canEditKeywords = computed(() =>
+  props.result?.status === 'skipped' ? props.canReplace : !succeeded.value,
+)
+const showKeywordEditor = computed(
+  () => keywordsExpanded.value && canEditKeywords.value && !props.disabled,
 )
 watch(
   () => props.keywordError,
   (error) => {
-    if (error) expanded.value = true
+    if (error) keywordsExpanded.value = true
   },
 )
+
+const reselectFile: UploadOnChange = ({ file }) => {
+  if (file.file instanceof File && !props.disabled) emit('reselect', file.file)
+}
 </script>
 
 <template>
@@ -101,7 +108,7 @@ watch(
     <NFormItem
       class="mt-3"
       label="关键词（可选）"
-      :show-label="expanded && editable"
+      :show-label="showKeywordEditor"
       :show-feedback="keywordError !== null"
       v-bind="
         keywordError === null ? {} : { feedback: keywordError, validationStatus: 'error' as const }
@@ -112,7 +119,7 @@ watch(
           <span v-if="!keywords?.length" class="text-xs text-stone-500 dark:text-zinc-400"
             >未设置关键词</span
           >
-          <template v-else-if="!expanded || !editable">
+          <template v-else-if="!showKeywordEditor">
             <NTag
               v-for="keyword in keywords"
               :key="keyword"
@@ -125,18 +132,18 @@ watch(
             </NTag>
           </template>
           <NButton
-            v-if="!succeeded"
+            v-if="canEditKeywords"
             text
             type="primary"
             size="small"
             :disabled="disabled"
-            :aria-expanded="expanded"
-            @click="expanded = !expanded"
+            :aria-expanded="keywordsExpanded"
+            @click="keywordsExpanded = !keywordsExpanded"
           >
-            {{ expanded ? '收起' : keywords?.length ? '编辑' : '添加关键词' }}
+            {{ keywordsExpanded ? '收起' : keywords?.length ? '编辑' : '添加关键词' }}
           </NButton>
         </div>
-        <template v-if="expanded && editable">
+        <template v-if="showKeywordEditor">
           <IconKeywordsInput
             :model-value="keywords ?? []"
             @update:model-value="(value) => (keywords = value)"
@@ -153,9 +160,16 @@ watch(
       class="mt-3 flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-zinc-400"
     >
       <span class="break-all">图标 {{ result.name }} 已存在</span>
-      <NButton text type="primary" size="small" :disabled="disabled" @click="emit('replace')"
-        >替换此项</NButton
+      <NButton
+        v-if="canReplace"
+        text
+        type="primary"
+        size="small"
+        :disabled="disabled"
+        @click="emit('replace')"
       >
+        替换此项
+      </NButton>
     </div>
     <div v-else-if="result?.status === 'failed'" class="mt-3 space-y-2">
       <NText type="error" tag="div" class="text-xs" role="alert">{{ result.message }}</NText>

@@ -12,6 +12,7 @@ import {
 } from '@rev30/contracts'
 import { zValidator } from '@hono/zod-validator'
 import { Hono, type Context } from 'hono'
+import { except } from 'hono/combine'
 import { z } from 'zod'
 import type { Db } from '../../../../db'
 import { requireAccess } from '../../../../middleware/access'
@@ -174,6 +175,11 @@ export function createCustomIconSetRoutes(database: Db) {
       iconSetParamValidator,
       customIconUploadBodyLimit,
       iconUploadFormValidator,
+      except(
+        (c: Parameters<typeof iconUploadFormValidator>[0]) =>
+          c.req.valid('form').duplicateStrategy === 'skip',
+        requireAccess('content:icon-set:update', 'content:icon-set:list'),
+      ),
       (c, next) =>
         operationLog(c, next, 'content:icon:upload', () => ({
           targetKey: c.req.valid('param').prefix,

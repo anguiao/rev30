@@ -22,10 +22,11 @@ import {
   type CustomIconUploadMetadata,
   type CustomIconUploadResult,
 } from '@rev30/contracts'
-import { uploadCustomIcons } from '../requests'
 import { useDrawerUnsavedChangesGuard } from '../../../composables/useDrawerUnsavedChangesGuard'
+import { useAuthStore } from '../../../stores/auth'
 import { getErrorMessage } from '../../../utils/error'
 import { refreshCustomIconCaches } from '../cache'
+import { uploadCustomIcons } from '../requests'
 import IconUploadItem from './IconUploadItem.vue'
 
 const props = defineProps<{
@@ -43,8 +44,6 @@ type UploadEntry = {
   result: CustomIconUploadResult | null
 }
 
-const queryCache = useQueryCache()
-const duplicateStrategy = ref<CustomIconDuplicateStrategy>('skip')
 const entries = ref<UploadEntry[]>([])
 const pendingEntries = computed(() => entries.value.filter((entry) => entry.result === null))
 const summary = computed(() => {
@@ -56,6 +55,18 @@ const summary = computed(() => {
   return parts.length > 0 ? parts.join(' · ') : `已选择 ${entries.value.length} 个文件`
 })
 
+const auth = useAuthStore()
+const duplicateStrategy = ref<CustomIconDuplicateStrategy>('skip')
+const canReplace = computed(() =>
+  auth.canAll(['content:icon-set:create', 'content:icon-set:update', 'content:icon-set:list']),
+)
+const showReplaceHint = computed(
+  () =>
+    duplicateStrategy.value === 'replace' ||
+    entries.value.some((entry) => entry.result?.status === 'skipped'),
+)
+
+const queryCache = useQueryCache()
 const {
   isLoading: isUploading,
   error: uploadError,
@@ -102,6 +113,29 @@ const {
 })
 const uploadingItems = computed(() => (isUploading.value ? uploadVariables.value!.items : []))
 
+const addFile: UploadOnChange = ({ file }) => {
+  if (!(file.file instanceof File) || isUploading.value) return
+
+  entries.value.push({
+    id: file.id,
+    file: file.file,
+    keywords: undefined,
+    submittedKeywords: undefined,
+    keywordError: null,
+    result: null,
+  })
+}
+
+function removeFile(entry: UploadEntry) {
+  entries.value = entries.value.filter((item) => item.id !== entry.id)
+}
+
+function reselectFile(entry: UploadEntry, file: File) {
+  entry.file = file
+  entry.result = null
+  entry.keywordError = null
+}
+
 function validateKeywords(items: UploadEntry[]) {
   let valid = true
 
@@ -138,33 +172,10 @@ function uploadItems(items: UploadEntry[], strategy: CustomIconDuplicateStrategy
 function handleSubmit() {
   if (isUploading.value) return
   if (pendingEntries.value.length > 0) {
-    uploadItems(pendingEntries.value, duplicateStrategy.value)
+    uploadItems(pendingEntries.value, canReplace.value ? duplicateStrategy.value : 'skip')
   } else if (entries.value.length > 0) {
     requestClose()
   }
-}
-
-const addFile: UploadOnChange = ({ file }) => {
-  if (!(file.file instanceof File) || isUploading.value) return
-
-  entries.value.push({
-    id: file.id,
-    file: file.file,
-    keywords: undefined,
-    submittedKeywords: undefined,
-    keywordError: null,
-    result: null,
-  })
-}
-
-function removeFile(entry: UploadEntry) {
-  entries.value = entries.value.filter((item) => item.id !== entry.id)
-}
-
-function reselectFile(entry: UploadEntry, file: File) {
-  entry.file = file
-  entry.result = null
-  entry.keywordError = null
 }
 
 watch(
@@ -211,7 +222,8 @@ const { requestClose, handleDrawerShowUpdate } = useDrawerUnsavedChangesGuard({
           </NFormItem>
 
           <NFormItem label="重复处理" :label-props="{ id: 'icon-upload-duplicate-label' }">
-            <div class="w-full space-y-2">
+            <span v-if="!canReplace">自动跳过同名图标</span>
+            <div v-else class="w-full space-y-2">
               <NRadioGroup
                 v-model:value="duplicateStrategy"
                 :disabled="isUploading"
@@ -222,13 +234,7 @@ const { requestClose, handleDrawerShowUpdate } = useDrawerUnsavedChangesGuard({
                   <NRadio value="replace">替换</NRadio>
                 </div>
               </NRadioGroup>
-              <div
-                v-if="
-                  duplicateStrategy === 'replace' ||
-                  entries.some((entry) => entry.result?.status === 'skipped')
-                "
-                class="text-xs text-stone-500 dark:text-zinc-400"
-              >
+              <div v-if="showReplaceHint" class="text-xs text-stone-500 dark:text-zinc-400">
                 替换时，未编辑关键词则保留原值；“清空关键词”会移除原有关键词。
               </div>
             </div>
@@ -266,9 +272,10 @@ const { requestClose, handleDrawerShowUpdate } = useDrawerUnsavedChangesGuard({
                   v-model:keywords="entry.keywords"
                   :file="entry.file"
                   :result="entry.result"
+                  :keyword-error="entry.keywordError"
                   :uploading="uploadingItems.includes(entry)"
                   :disabled="isUploading"
-                  :keyword-error="entry.keywordError"
+                  :can-replace="canReplace"
                   @update:keywords="entry.keywordError = null"
                   @remove="removeFile(entry)"
                   @replace="uploadItems([entry], 'replace')"

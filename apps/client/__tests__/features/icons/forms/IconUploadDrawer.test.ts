@@ -10,6 +10,7 @@ import type {
 import { uploadCustomIcons } from '../../../../src/features/icons/requests'
 import IconUploadDrawer from '../../../../src/features/icons/forms/IconUploadDrawer.vue'
 import IconKeywordsInput from '../../../../src/features/icons/forms/IconKeywordsInput.vue'
+import { useAuthStore } from '../../../../src/stores/auth'
 import { createTestQueryHarness } from '../../../helpers/colada'
 import { createDeferred } from '../../../helpers/promise'
 import { getDialogButton } from '../../../helpers/dom'
@@ -67,7 +68,12 @@ const DrawerHost = defineComponent({
 })
 
 function mountDrawer(props = { show: true, prefix: 'acme' as string | null }) {
-  const { plugins } = createTestQueryHarness()
+  const { pinia, plugins } = createTestQueryHarness()
+  useAuthStore(pinia).accessCodes = [
+    'content:icon-set:create',
+    'content:icon-set:update',
+    'content:icon-set:list',
+  ]
 
   return mount(DrawerHost, {
     props,
@@ -237,6 +243,34 @@ describe('IconUploadDrawer', () => {
     await clickButton(wrapper, '完成')
     expect(wrapper.emitted('update:show')).toEqual([[false]])
   })
+
+  it.each(['content:icon-set:list', 'content:icon-set:update'])(
+    'only offers skip when the uploader loses %s',
+    async (missingCode) => {
+      uploadCustomIconsMock.mockResolvedValue(
+        result({ status: 'skipped', name: 'logo', reason: 'duplicate' }),
+      )
+      const wrapper = mountDrawer()
+      wrapper.getComponent(NRadioGroup).vm.$emit('update:value', 'replace')
+      const auth = useAuthStore()
+      auth.accessCodes = auth.accessCodes.filter((code) => code !== missingCode)
+      await flushPromises()
+
+      expect(wrapper.findComponent(NRadioGroup).exists()).toBe(false)
+      expect(wrapper.text()).toContain('自动跳过同名图标')
+      const file = svgFile()
+      await selectFiles(wrapper, file)
+      await submitUpload(wrapper)
+      expect(uploadCustomIconsMock).toHaveBeenCalledWith('acme', {
+        duplicateStrategy: 'skip',
+        files: [file],
+      })
+      const row = rows(wrapper)[0]!
+      expect(row.text()).toContain('图标 logo 已存在')
+      expect(row.text()).not.toContain('替换此项')
+      expect(row.text()).not.toContain('添加关键词')
+    },
+  )
 
   it('matches same-name results by position, replaces one skipped file, and reselects a failed file', async () => {
     uploadCustomIconsMock.mockResolvedValueOnce(

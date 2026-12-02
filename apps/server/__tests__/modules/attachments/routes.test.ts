@@ -453,18 +453,18 @@ describe('attachment routes', () => {
     const events: OperationLogEvent[] = []
     const app = createAttachmentTestApp(events)
 
-    const invalidCreateResponse = await app.request('/api/attachments/uploads', {
-      method: 'POST',
-      body: JSON.stringify({
-        originalName: 'avatar.png',
-        usage: 'avatar',
-      }),
-      headers: {
-        'content-type': 'application/json',
-      },
-    })
-    expect(invalidCreateResponse.status).toBe(400)
-    expect(await invalidCreateResponse.json()).toEqual({ message: '请求体无效' })
+    for (const body of [
+      { originalName: 'avatar.png', usage: 'avatar' },
+      { originalName: `${'a'.repeat(252)}.png`, usage: 'avatar', size: 4 },
+    ]) {
+      const invalidCreateResponse = await app.request('/api/attachments/uploads', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      expect(invalidCreateResponse.status).toBe(400)
+      expect(await invalidCreateResponse.json()).toEqual({ message: '请求体无效' })
+    }
     expect(mocks.service.createUploadSession).not.toHaveBeenCalled()
 
     const invalidCompleteResponse = await app.request(

@@ -279,6 +279,20 @@ describe('attachment schemas', () => {
     })
   })
 
+  it('limits the trimmed upload filename to 255 characters including the extension', () => {
+    const originalName = `${'图'.repeat(251)}.png`
+    const input = { originalName: ` ${originalName} `, usage: 'avatar', size: 4 }
+
+    expect(attachmentUploadSessionCreateInputSchema.parse(input).originalName).toBe(originalName)
+    expectZodIssue(
+      attachmentUploadSessionCreateInputSchema.safeParse({
+        ...input,
+        originalName: `新${originalName}`,
+      }),
+      { message: '文件名不能超过 255 个字符', path: ['originalName'] },
+    )
+  })
+
   it.each([
     {
       name: 'negative size',

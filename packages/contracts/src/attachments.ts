@@ -90,7 +90,7 @@ export const attachmentTransferRequestSchema = z.object({
 
 export const attachmentUploadSessionCreateInputSchema = z
   .object({
-    originalName: nonBlankString(),
+    originalName: nonBlankString().max(255, '文件名不能超过 255 个字符'),
     usage: attachmentUsageSchema,
     readPolicy: attachmentReadPolicySchema.default(ATTACHMENT_READ_POLICY_SIGNED),
     cleanupPolicy: attachmentCleanupPolicySchema.default(ATTACHMENT_CLEANUP_POLICY_MANUAL),

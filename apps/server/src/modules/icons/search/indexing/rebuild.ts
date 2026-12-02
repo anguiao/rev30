@@ -1,4 +1,4 @@
-import { and, eq, getTableName, isNull, sql } from 'drizzle-orm'
+import { and, eq, getTableName, gt, isNull, sql, type SQL } from 'drizzle-orm'
 import { setImmediate } from 'node:timers/promises'
 import type { Db, DbExecutor } from '../../../../db'
 import {
@@ -42,7 +42,16 @@ async function stageBuiltinDocuments(
 }
 
 async function stageCustomDocuments(executor: DbExecutor, rebuildCustom: boolean) {
-  if (rebuildCustom) {
+  if (!rebuildCustom) {
+    await executor.execute(sql`
+      INSERT INTO ${iconSearchDocumentsStaging} (${iconSearchDocumentColumns})
+      SELECT ${iconSearchDocumentColumns} FROM ${iconSearchDocuments} WHERE source = 'custom'
+    `)
+    return
+  }
+
+  let afterLastIcon: SQL | undefined
+  while (true) {
     const customRows = await executor
       .select({
         customIconId: customIconSetIcons.id,
@@ -54,17 +63,20 @@ async function stageCustomDocuments(executor: DbExecutor, rebuildCustom: boolean
       })
       .from(customIconSetIcons)
       .innerJoin(customIconSets, eq(customIconSetIcons.setId, customIconSets.id))
-      .where(and(isNull(customIconSetIcons.deletedAt), isNull(customIconSets.deletedAt)))
+      .where(
+        and(isNull(customIconSetIcons.deletedAt), isNull(customIconSets.deletedAt), afterLastIcon),
+      )
+      .orderBy(customIconSetIcons.id)
+      .limit(importBatchSize)
     await insertDocumentBatch(
       executor,
       customRows.map(deriveCustomIconSearchFacts),
       iconSearchDocumentsStaging,
     )
-  } else {
-    await executor.execute(sql`
-      INSERT INTO ${iconSearchDocumentsStaging} (${iconSearchDocumentColumns})
-      SELECT ${iconSearchDocumentColumns} FROM ${iconSearchDocuments} WHERE source = 'custom'
-    `)
+
+    const lastIcon = customRows[importBatchSize - 1]
+    if (!lastIcon) return
+    afterLastIcon = gt(customIconSetIcons.id, lastIcon.customIconId)
   }
 }
 

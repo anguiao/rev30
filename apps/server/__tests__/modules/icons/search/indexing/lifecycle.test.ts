@@ -281,6 +281,48 @@ describe('icon search lifecycle', () => {
     ])
   })
 
+  dbTest('reads and stages custom icons in batches before publishing them', async ({ db }) => {
+    await replaceIconSearchDocuments(db, [], { ...state, indexRulesVersion: 'old' })
+    const [set] = await db
+      .insert(customIconSets)
+      .values({ prefix: 'acme', name: 'Acme' })
+      .returning()
+    const icons = await db
+      .insert(customIconSetIcons)
+      .values(
+        Array.from({ length: 1_001 }, (_, index) => ({
+          setId: set!.id,
+          name: `icon-${index}`,
+          body: '<path/>',
+          width: 24,
+          height: 24,
+        })),
+      )
+      .returning({ id: customIconSetIcons.id })
+    const ids = icons.map((icon) => icon.id).sort()
+    const prepare = vi.spyOn(db._.session, 'prepareQuery')
+
+    await prepareIconSearchIndex(db, {
+      installedIconPackageVersion: state.iconPackageVersion,
+      loadArtifacts: async () => ({ manifest: state, documents: [] }),
+    })
+
+    const queries = prepare.mock.calls.map(([query]) => query)
+    const reads = queries.filter((query) => query.sql.includes('from "custom_icon_set_icons"'))
+    expect(reads.map((query) => query.params)).toEqual([[1_000], [ids[999], 1_000]])
+    const inserts = queries.filter((query) => query.sql.includes('jsonb_to_recordset'))
+    const batchSizes = inserts.map(
+      (query) => (JSON.parse(String(query.params[0])) as unknown[]).length,
+    )
+    expect(batchSizes).toEqual([1_000, 1])
+
+    const published = await db
+      .select({ id: iconSearchDocuments.customIconId })
+      .from(iconSearchDocuments)
+      .orderBy(iconSearchDocuments.customIconId)
+    expect(published.map((icon) => icon.id)).toEqual(ids)
+  })
+
   dbTest(
     'includes custom edits made while artifact staging is paused between batches',
     async ({ db }) => {

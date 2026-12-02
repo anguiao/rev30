@@ -932,7 +932,7 @@ describe('announcement routes', () => {
   )
 
   dbTest(
-    'loads target options with announcement access and preserves disabled existing targets',
+    'loads target options with announcement form permissions and preserves disabled existing targets',
     async ({ db: database }) => {
       const adminApp = await createTestApp(database)
       const targets = await createAnnouncementTargetsFixture(database)
@@ -957,8 +957,12 @@ describe('announcement routes', () => {
         .where(eq(systemRoles.id, targets.role.targetId))
 
       const fixture = await createSystemAccessFixture(database, {
-        accessCodes: ['content:announcement:list'],
-        usernamePrefix: 'announcement-target-options-reader',
+        accessCodes: [
+          'content:announcement:list',
+          'content:announcement:create',
+          'content:announcement:update',
+        ],
+        usernamePrefix: 'announcement-target-options-editor',
       })
       const app = createProtectedContentRouteTestApp(
         database,

@@ -121,6 +121,16 @@ export function createAnnouncementRoutes(database: Db) {
       '/target-options',
       requireAccess('content:announcement:list'),
       announcementTargetOptionsQueryValidator,
+      (c: Context<AuthEnv, string, { out: { query: AnnouncementTargetOptionsQuery } }>, next) => {
+        const { announcementId } = c.req.valid('query')
+        const checkAccess = requireAccess(
+          announcementId === undefined
+            ? 'content:announcement:create'
+            : 'content:announcement:update',
+        )
+
+        return checkAccess(c, next)
+      },
       async (c) => {
         const query: AnnouncementTargetOptionsQuery = c.req.valid('query')
 

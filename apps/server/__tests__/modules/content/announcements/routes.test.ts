@@ -150,7 +150,6 @@ describe('announcement routes', () => {
 
   it.each([
     { method: 'GET', path: '', access: ['list'], status: 200 },
-    { method: 'GET', path: '/target-options', access: ['list'], status: 200 },
     { method: 'GET', path: `/${announcementId}`, access: ['list'], status: 200 },
     {
       method: 'POST',
@@ -205,6 +204,24 @@ describe('announcement routes', () => {
       expect(events.map((event) => event.action)).toEqual(
         action === undefined ? [] : [`content:announcement:${action}`],
       )
+    },
+  )
+
+  it.each([
+    { query: '', required: 'create', other: 'update' },
+    { query: `?announcementId=${announcementId}`, required: 'update', other: 'create' },
+  ])(
+    'requires list and $required access for target options',
+    async ({ query, required, other }) => {
+      const request = (accessCodes: string[]) =>
+        createTestApp([], accessCodes).request(`/api/content/announcements/target-options${query}`)
+      const list = 'content:announcement:list'
+      const requiredCodes = [list, `content:announcement:${required}`]
+
+      await expectMissingAccessDenied(requiredCodes, request)
+      expect((await request([list, `content:announcement:${other}`])).status).toBe(403)
+      expect(mocks.service.targetOptions).not.toHaveBeenCalled()
+      expect((await request(requiredCodes)).status).toBe(200)
     },
   )
 

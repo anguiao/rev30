@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, vi } from 'vitest'
 import { ATTACHMENT_CLEANUP_POLICY_UNREFERENCED } from '@rev30/contracts'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { attachmentReferences, attachments, attachmentUploadSessions } from '../../../src/db/schema'
 import {
   cleanupExpiredAttachmentUploadSessions,
@@ -834,6 +834,55 @@ describe('attachment cleanup', () => {
       expect(deletedStates[oldUnreferencedOtherUsage]).toBeInstanceOf(Date)
       expect(deletedStates[recentUnreferenced]).toBeNull()
       await expect(database.select().from(attachmentReferences)).resolves.toHaveLength(1)
+    },
+  )
+
+  dbTest(
+    'cleans equally old unreferenced attachments across batches using the initial cutoff',
+    async ({ db: database }) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-07-06T00:00:00Z'))
+
+      const recentId = randomUUID()
+      const eligibleIds = Array.from({ length: 201 }, () => randomUUID()).sort()
+      const ids = [...eligibleIds, recentId]
+      await createAttachmentRows(database, ids)
+      await database
+        .update(attachments)
+        .set({
+          cleanupPolicy: ATTACHMENT_CLEANUP_POLICY_UNREFERENCED,
+          updatedAt: sql`'2026-06-28T00:00:00.123456Z'::timestamptz`,
+        })
+        .where(inArray(attachments.id, ids))
+      await database
+        .update(attachments)
+        .set({ updatedAt: new Date('2026-06-30T00:00:00Z') })
+        .where(eq(attachments.id, recentId))
+
+      const storage = new LocalAttachmentStorage(await createTempRoot())
+      vi.spyOn(storage, 'delete')
+        .mockResolvedValue(undefined)
+        .mockImplementationOnce(async () => {
+          vi.advanceTimersByTime(2 * dayMs)
+        })
+      const prepare = vi.spyOn(database._.session, 'prepareQuery')
+
+      await expect(
+        cleanupUnreferencedAttachments(database, storage, 7 * dayMs, cleanupOptions()),
+      ).resolves.toEqual({ deletedCount: 201, failedCount: 0 })
+
+      const pageQueries = prepare.mock.calls
+        .map(([query]) => query)
+        .filter((query) => query.sql.includes('order by "attachments"."updated_at"'))
+      expect(pageQueries).toHaveLength(2)
+      for (const query of pageQueries) {
+        expect(query.sql).toMatch(/limit \$\d+$/)
+        expect(query.params.at(-1)).toBe(200)
+      }
+      expect(pageQueries[1]?.params).toEqual(
+        expect.arrayContaining([eligibleIds[199], expect.stringContaining('.123456')]),
+      )
+      expect((await listAttachmentDeletedStates(database))[recentId]).toBeNull()
     },
   )
 

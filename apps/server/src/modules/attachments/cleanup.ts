@@ -1,6 +1,6 @@
 import { ATTACHMENT_CLEANUP_POLICY_UNREFERENCED } from '@rev30/contracts'
 import { subMilliseconds } from '@rev30/utils'
-import { and, asc, eq, inArray, isNull, like, lte, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, like, lte, sql, type SQL } from 'drizzle-orm'
 import { unionAll } from 'drizzle-orm/pg-core'
 import type { Logger } from 'pino'
 import type { Db } from '../../db'
@@ -12,6 +12,8 @@ import {
   type AttachmentStorage,
   type AttachmentStorageEntry,
 } from './storage'
+
+const cleanupBatchSize = 200
 
 type AttachmentCleanupOptions = {
   signal: AbortSignal
@@ -142,13 +144,12 @@ export async function cleanupExpiredAttachmentUploadSessions(
 ): Promise<AttachmentCleanupResult> {
   const { signal } = options
   const cutoff = new Date()
-  const batchSize = 200
   const expiredSessionIds = database
     .select({ id: attachmentUploadSessions.id })
     .from(attachmentUploadSessions)
     .where(lte(attachmentUploadSessions.expiresAt, cutoff))
     .orderBy(asc(attachmentUploadSessions.expiresAt), asc(attachmentUploadSessions.id))
-    .limit(batchSize)
+    .limit(cleanupBatchSize)
     .for('update')
   const result: AttachmentCleanupResult = { deletedCount: 0, failedCount: 0 }
 
@@ -179,7 +180,7 @@ export async function cleanupExpiredAttachmentUploadSessions(
       }
     }
 
-    if (expiredSessions.length < batchSize) {
+    if (expiredSessions.length < cleanupBatchSize) {
       return result
     }
   }
@@ -193,70 +194,72 @@ export async function cleanupUnreferencedAttachments(
 ): Promise<AttachmentCleanupResult> {
   const { signal } = options
   const cutoff = subMilliseconds(new Date(), retentionMs)
-  signal.throwIfAborted()
-  const candidates = await database
-    .select({
-      id: attachments.id,
-    })
-    .from(attachments)
-    .where(
-      and(
-        isNull(attachments.deletedAt),
-        eq(attachments.storageProvider, storage.provider),
-        eq(attachments.cleanupPolicy, ATTACHMENT_CLEANUP_POLICY_UNREFERENCED),
-        lte(attachments.updatedAt, cutoff),
-        unreferencedAttachmentCondition(),
-      ),
-    )
-    .orderBy(asc(attachments.updatedAt), asc(attachments.id))
-  signal.throwIfAborted()
-
+  const eligible = and(
+    isNull(attachments.deletedAt),
+    eq(attachments.storageProvider, storage.provider),
+    eq(attachments.cleanupPolicy, ATTACHMENT_CLEANUP_POLICY_UNREFERENCED),
+    lte(attachments.updatedAt, cutoff),
+    unreferencedAttachmentCondition(),
+  )
   const result: AttachmentCleanupResult = { deletedCount: 0, failedCount: 0 }
+  let afterLastCandidate: SQL | undefined
 
-  for (const candidate of candidates) {
+  while (true) {
     signal.throwIfAborted()
-    const deleted = await database.transaction(async (tx) => {
+    const candidates = await database
+      .select({
+        id: attachments.id,
+        // Keep the database timestamp's microseconds when resuming the scan.
+        updatedAt: sql<string>`${attachments.updatedAt}::text`,
+      })
+      .from(attachments)
+      .where(and(eligible, afterLastCandidate))
+      .orderBy(asc(attachments.updatedAt), asc(attachments.id))
+      .limit(cleanupBatchSize)
+    signal.throwIfAborted()
+
+    for (const candidate of candidates) {
       signal.throwIfAborted()
-      const [locked] = await lockActiveAttachmentsByIds(tx, [candidate.id])
+      const deleted = await database.transaction(async (tx) => {
+        signal.throwIfAborted()
+        const [locked] = await lockActiveAttachmentsByIds(tx, [candidate.id])
+        signal.throwIfAborted()
+
+        if (!locked) {
+          return undefined
+        }
+
+        const [deleted] = await tx
+          .update(attachments)
+          .set({ deletedAt: new Date() })
+          .where(and(eq(attachments.id, candidate.id), eligible))
+          .returning()
+        signal.throwIfAborted()
+
+        return deleted
+      })
       signal.throwIfAborted()
 
-      if (!locked) {
-        return undefined
+      if (!deleted) {
+        continue
       }
 
-      const [deleted] = await tx
-        .update(attachments)
-        .set({ deletedAt: new Date() })
-        .where(
-          and(
-            eq(attachments.id, candidate.id),
-            isNull(attachments.deletedAt),
-            eq(attachments.storageProvider, storage.provider),
-            eq(attachments.cleanupPolicy, ATTACHMENT_CLEANUP_POLICY_UNREFERENCED),
-            lte(attachments.updatedAt, cutoff),
-            unreferencedAttachmentCondition(),
-          ),
-        )
-        .returning()
-      signal.throwIfAborted()
-
-      return deleted
-    })
-    signal.throwIfAborted()
-
-    if (!deleted) {
-      continue
+      result.deletedCount += 1
+      if (
+        !(await deleteAttachmentStorageObject(storage, deleted.storageKey, options, {
+          attachmentId: deleted.id,
+        }))
+      ) {
+        result.failedCount += 1
+      }
     }
 
-    result.deletedCount += 1
-    if (
-      !(await deleteAttachmentStorageObject(storage, deleted.storageKey, options, {
-        attachmentId: deleted.id,
-      }))
-    ) {
-      result.failedCount += 1
+    const lastCandidate = candidates[cleanupBatchSize - 1]
+    if (!lastCandidate) {
+      return result
     }
+
+    afterLastCandidate = sql`(${attachments.updatedAt}, ${attachments.id}) >
+      (${lastCandidate.updatedAt}::timestamptz, ${lastCandidate.id}::uuid)`
   }
-
-  return result
 }

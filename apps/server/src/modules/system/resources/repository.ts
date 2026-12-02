@@ -37,16 +37,14 @@ const resourceTreeOptionColumns = {
   status: systemResources.status,
 } satisfies Record<keyof ResourceTreeOptionEntry, unknown>
 
-function resourceTreeOptionFilter(includeIds: string[]) {
-  const { id, parentId, deletedAt, status } = systemResources
+function resourceAncestryFilter(resourceIds: string[]) {
+  const { id, parentId, deletedAt } = systemResources
   const notDeleted = isNull(deletedAt)
-  const enabled = eq(status, RESOURCE_STATUS_ENABLED)
-  if (includeIds.length === 0) return and(notDeleted, enabled)
 
-  const included = sql`${id} IN (
+  return sql`${id} IN (
     WITH RECURSIVE included_resources(id, parent_id) AS (
       SELECT ${id}, ${parentId} FROM ${systemResources}
-      WHERE ${notDeleted} AND ${id} = ANY(${makePgArray(includeIds)}::uuid[])
+      WHERE ${notDeleted} AND ${id} = ANY(${makePgArray(resourceIds)}::uuid[])
       UNION
       SELECT ${id}, ${parentId} FROM ${systemResources}
       JOIN included_resources ON ${id} = included_resources.parent_id
@@ -54,8 +52,14 @@ function resourceTreeOptionFilter(includeIds: string[]) {
     )
     SELECT id FROM included_resources
   )`
+}
 
-  return and(notDeleted, or(enabled, included))
+function resourceTreeOptionFilter(includeIds: string[]) {
+  const notDeleted = isNull(systemResources.deletedAt)
+  const enabled = eq(systemResources.status, RESOURCE_STATUS_ENABLED)
+  if (includeIds.length === 0) return and(notDeleted, enabled)
+
+  return and(notDeleted, or(enabled, resourceAncestryFilter(includeIds)))
 }
 
 function resourceSortOrder() {
@@ -71,84 +75,76 @@ export async function lockResourceTree(executor: DbExecutor) {
   await executor.execute(sql`SELECT pg_advisory_xact_lock(hashtext('resource-tree'))`)
 }
 
-async function lockActiveResourcesByIds(executor: DbReader, ids: string[]) {
-  const rows: ResourceRow[] = []
-  const sortedIds = [...new Set(ids)].sort()
-
-  for (const id of sortedIds) {
-    const [row] = await executor
-      .select()
-      .from(systemResources)
-      .where(and(eq(systemResources.id, id), isNull(systemResources.deletedAt)))
-      .limit(1)
-      .for('update')
-
-    if (row) {
-      rows.push(row)
-    }
+async function assertMutationTargetsInScope(
+  executor: DbReader,
+  resourceId: string | null,
+  access: UserAccess,
+  newParentId?: string | null,
+) {
+  if (access.isAdmin) return
+  if (resourceId === null) {
+    throw new ResourceMutationForbiddenError('access-scope')
   }
 
-  return rows
+  const { id, parentId, code, deletedAt } = systemResources
+  const ids = newParentId ? [resourceId, newParentId] : [resourceId]
+  const rows = await executor
+    .select({ id, parentId, code })
+    .from(systemResources)
+    .where(and(inArray(id, ids), isNull(deletedAt)))
+  const resource = rows.find((row) => row.id === resourceId)
+  if (!resource) return
+
+  const moving = newParentId !== undefined && newParentId !== resource.parentId
+  const targets = moving ? rows : [resource]
+  if (
+    (moving && newParentId === null) ||
+    targets.some((row) => !access.accessCodes.includes(row.code))
+  ) {
+    throw new ResourceMutationForbiddenError('access-scope')
+  }
 }
 
-async function lockActiveResourceById(executor: DbReader, id: string) {
-  const rows = await lockActiveResourcesByIds(executor, [id])
+// The tree lock keeps the checked subtree stable through the write.
+async function findResourceInScope(executor: DbReader, resourceId: string, access: UserAccess) {
+  const { id, parentId, code, deletedAt } = systemResources
+  const notDeleted = isNull(deletedAt)
+  const outsideScope = access.isAdmin
+    ? sql<boolean>`false`
+    : sql<boolean>`EXISTS (
+        WITH RECURSIVE subtree(resource_id, resource_code) AS (
+          SELECT ${id}, ${code} FROM ${systemResources}
+          WHERE ${id} = ${resourceId} AND ${notDeleted}
+          UNION
+          SELECT ${id}, ${code} FROM ${systemResources}
+          JOIN subtree ON ${parentId} = subtree.resource_id
+          WHERE ${notDeleted}
+        )
+        SELECT 1 FROM subtree WHERE resource_code <> ALL(${makePgArray(access.accessCodes)}::text[])
+      )`
+  const [row] = await executor
+    .select({ resource: systemResources, outsideScope })
+    .from(systemResources)
+    .where(and(eq(id, resourceId), notDeleted))
 
-  return rows[0]
-}
-
-async function lockActiveResourceSubtree(executor: DbReader, id: string) {
-  const root = await lockActiveResourceById(executor, id)
-
-  if (!root) {
-    return []
+  if (row?.outsideScope) {
+    throw new ResourceMutationForbiddenError('access-scope')
   }
 
-  const rows = [root]
-  const visitedIds = new Set([root.id])
-  let parentIds = [root.id]
-
-  while (parentIds.length > 0) {
-    const childCandidates = await executor
-      .select({ id: systemResources.id })
-      .from(systemResources)
-      .where(and(inArray(systemResources.parentId, parentIds), isNull(systemResources.deletedAt)))
-    const candidateIds = childCandidates
-      .map((child) => child.id)
-      .filter((childId) => !visitedIds.has(childId))
-
-    if (candidateIds.length === 0) {
-      break
-    }
-
-    const parentIdSet = new Set(parentIds)
-    const children = (await lockActiveResourcesByIds(executor, candidateIds)).filter(
-      (child) => child.parentId !== null && parentIdSet.has(child.parentId),
-    )
-
-    for (const child of children) {
-      visitedIds.add(child.id)
-      rows.push(child)
-    }
-
-    parentIds = children.map((child) => child.id)
-  }
-
-  return rows
+  return row?.resource
 }
 
-function assertResourcesWithinAccessScope(
-  resources: readonly Pick<ResourceRow, 'code'>[],
+async function assertResourceParentInScope(
+  executor: DbReader,
+  parentId: string | null,
   access: UserAccess,
 ) {
-  if (access.isAdmin) {
-    return
-  }
-
-  const allowedCodes = new Set(access.accessCodes)
-
-  if (resources.some((resource) => !allowedCodes.has(resource.code))) {
-    throw new ResourceMutationForbiddenError('access-scope')
+  if (parentId === null) {
+    if (!access.isAdmin) {
+      throw new ResourceMutationForbiddenError('access-scope')
+    }
+  } else if (!(await findResourceInScope(executor, parentId, access))) {
+    throw new ResourceInvalidParentError()
   }
 }
 
@@ -264,83 +260,25 @@ function normalizeUpdateTypeFields(
   return next
 }
 
-async function findActiveResourceParentChain(executor: DbReader, parentId: string) {
-  const rows: ResourceRow[] = []
-  const visitedIds = new Set<string>()
-  let currentId: string | null = parentId
-
-  while (currentId && !visitedIds.has(currentId)) {
-    visitedIds.add(currentId)
-
-    const [row] = await executor
-      .select()
-      .from(systemResources)
-      .where(and(eq(systemResources.id, currentId), isNull(systemResources.deletedAt)))
-      .limit(1)
-
-    if (!row) {
-      break
-    }
-
-    rows.push(row)
-    currentId = row.parentId
-  }
-
-  return rows
-}
-
-async function lockResourceForUpdate(
-  executor: DbReader,
-  id: string,
-  parentId: string | null | undefined,
-) {
-  const candidateParentRows =
-    parentId === undefined || parentId === null
-      ? []
-      : await findActiveResourceParentChain(executor, parentId)
-  const lockedRows = await lockActiveResourcesByIds(executor, [
-    id,
-    ...candidateParentRows.map((row) => row.id),
-  ])
-  const rowsById = new Map(lockedRows.map((row) => [row.id, row]))
-  const resource = rowsById.get(id)
-
-  if (!resource || parentId === undefined || parentId === null) {
-    return resource
-  }
-
-  if (!rowsById.has(parentId)) {
+async function assertValidResourceMove(executor: DbReader, id: string, parentId: string) {
+  const ancestors = await executor
+    .select({ id: systemResources.id, parentId: systemResources.parentId })
+    .from(systemResources)
+    .where(resourceAncestryFilter([parentId]))
+  const parents = new Map(ancestors.map((row) => [row.id, row.parentId]))
+  if (!parents.has(parentId)) {
     throw new ResourceInvalidParentError()
   }
 
-  for (const candidateParent of candidateParentRows) {
-    const lockedParent = rowsById.get(candidateParent.id)
-
-    if (!lockedParent || lockedParent.parentId !== candidateParent.parentId) {
-      throw new ResourceMoveConflictError()
-    }
-  }
-
-  const visitedIds = new Set<string>()
-  let currentId: string | null = parentId
-
+  const visitedIds = new Set([id])
+  let currentId: string | null | undefined = parentId
   while (currentId) {
-    if (currentId === id || visitedIds.has(currentId)) {
+    if (visitedIds.has(currentId)) {
       throw new ResourceMoveConflictError()
     }
-
     visitedIds.add(currentId)
-
-    const current = rowsById.get(currentId)
-
-    if (!current) {
-      break
-    }
-
-    currentId = current.parentId
+    currentId = parents.get(currentId)
   }
-
-  return resource
 }
 
 export function createResourceRepository(database: Db) {
@@ -426,21 +364,10 @@ export function createResourceRepository(database: Db) {
     },
 
     async create(input: ResourceCreateInput, access: UserAccess) {
+      await assertMutationTargetsInScope(database, input.parentId, access)
       return await database.transaction(async (tx) => {
         await lockResourceTree(tx)
-        if (input.parentId === null) {
-          if (!access.isAdmin) {
-            throw new ResourceMutationForbiddenError('access-scope')
-          }
-        } else {
-          const parentSubtree = await lockActiveResourceSubtree(tx, input.parentId)
-
-          if (parentSubtree.length === 0) {
-            throw new ResourceInvalidParentError()
-          }
-
-          assertResourcesWithinAccessScope(parentSubtree, access)
-        }
+        await assertResourceParentInScope(tx, input.parentId, access)
 
         const normalizedInput = normalizeCreateTypeFields(input)
 
@@ -455,44 +382,28 @@ export function createResourceRepository(database: Db) {
     },
 
     async update(id: string, input: ResourceUpdateInput, access: UserAccess) {
+      await assertMutationTargetsInScope(database, id, access, input.parentId)
       return await database.transaction(async (tx) => {
         await lockResourceTree(tx)
-        const subtree = await lockActiveResourceSubtree(tx, id)
-        const existing = subtree[0]
+        const existing = await findResourceInScope(tx, id, access)
 
         if (!existing) {
           return undefined
         }
 
-        assertResourcesWithinAccessScope(subtree, access)
-
         if (!access.isAdmin && input.code !== undefined && input.code !== existing.code) {
           throw new ResourceMutationForbiddenError('code')
         }
 
-        const resource = await lockResourceForUpdate(tx, id, input.parentId)
-
-        if (!resource) {
-          return undefined
+        if (input.parentId) {
+          await assertValidResourceMove(tx, existing.id, input.parentId)
         }
 
-        if (input.parentId !== undefined && input.parentId !== resource.parentId) {
-          if (input.parentId === null) {
-            if (!access.isAdmin) {
-              throw new ResourceMutationForbiddenError('access-scope')
-            }
-          } else {
-            const parentSubtree = await lockActiveResourceSubtree(tx, input.parentId)
-
-            if (parentSubtree.length === 0) {
-              throw new ResourceInvalidParentError()
-            }
-
-            assertResourcesWithinAccessScope(parentSubtree, access)
-          }
+        if (input.parentId !== undefined && input.parentId !== existing.parentId) {
+          await assertResourceParentInScope(tx, input.parentId, access)
         }
 
-        const normalizedInput = normalizeUpdateTypeFields(input, resource)
+        const normalizedInput = normalizeUpdateTypeFields(input, existing)
 
         const [updated] = await tx
           .update(systemResources)
@@ -505,18 +416,16 @@ export function createResourceRepository(database: Db) {
     },
 
     async softDelete(id: string, access: UserAccess) {
+      await assertMutationTargetsInScope(database, id, access)
       const now = new Date()
 
       return await database.transaction(async (tx) => {
         await lockResourceTree(tx)
-        const subtree = await lockActiveResourceSubtree(tx, id)
-        const resource = subtree[0]
+        const resource = await findResourceInScope(tx, id, access)
 
         if (!resource) {
           return undefined
         }
-
-        assertResourcesWithinAccessScope(subtree, access)
 
         if (await hasActiveChildren(tx, id)) {
           throw new ResourceDeleteConflictError()

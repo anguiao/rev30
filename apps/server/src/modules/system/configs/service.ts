@@ -1,4 +1,4 @@
-import type { ConfigUpdateInput } from '@rev30/contracts'
+import { CONFIG_VALUE_TYPE_NUMBER, type ConfigUpdateInput } from '@rev30/contracts'
 import type { Db } from '../../../db'
 import { ConfigNotFoundError } from './errors'
 import { toConfig } from './mapper'
@@ -37,9 +37,11 @@ export function createConfigService(database: Db) {
         return toConfig(spec, undefined)
       }
 
-      void parseConfigValue(spec, input.customValue)
+      const parsedValue = parseConfigValue(spec, input.customValue)
+      const value =
+        spec.valueType === CONFIG_VALUE_TYPE_NUMBER ? String(parsedValue) : input.customValue
 
-      return toConfig(spec, await repository.upsert(key, input.customValue))
+      return toConfig(spec, await repository.upsert(key, value))
     },
   }
 }

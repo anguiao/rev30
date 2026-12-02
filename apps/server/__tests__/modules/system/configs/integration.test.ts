@@ -79,10 +79,10 @@ describe('config routes', () => {
     })
   })
 
-  dbTest('sets and updates a custom override value', async ({ db: database }) => {
+  dbTest('normalizes numeric overrides on insert and update', async ({ db: database }) => {
     const app = await createTestApp(database)
 
-    const { body: created, response: createResponse } = await updateConfig(app, configKey, '8')
+    const { body: created, response: createResponse } = await updateConfig(app, configKey, '0008')
     expect(createResponse.status).toBe(200)
     expect(created).toMatchObject({
       key: configKey,
@@ -96,7 +96,7 @@ describe('config routes', () => {
       .where(eq(systemConfigOverrides.key, configKey))
     expect(createdRow?.value).toBe('8')
 
-    const { body: updated, response: updateResponse } = await updateConfig(app, configKey, '9')
+    const { body: updated, response: updateResponse } = await updateConfig(app, configKey, '9.0')
     expect(updateResponse.status).toBe(200)
     expect(updated).toMatchObject({
       key: configKey,

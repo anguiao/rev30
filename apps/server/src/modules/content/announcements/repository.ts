@@ -415,7 +415,9 @@ export function createAnnouncementRepository(database: Db) {
       ])
       const readStatsByAnnouncementId = await countAnnouncementReadStatsByIds(
         database,
-        list.map((announcement) => announcement.id),
+        list
+          .filter((announcement) => announcement.status !== ANNOUNCEMENT_STATUS_DRAFT)
+          .map((announcement) => announcement.id),
       )
 
       return {

@@ -21,7 +21,7 @@ export const departmentStatusSchema = z.literal(
 )
 
 const departmentIdSchema = uuidString('部门 ID 无效')
-const departmentNameSchema = nonBlankString('请输入名称')
+const departmentNameSchema = nonBlankString('请输入名称').max(128, '部门名称不能超过 128 个字符')
 const departmentCodeSchema = nonBlankString('请输入编码')
 
 const optionalParentIdQuerySchema = optionalQueryValue(departmentIdSchema)

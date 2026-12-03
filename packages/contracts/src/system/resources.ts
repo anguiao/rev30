@@ -39,7 +39,7 @@ export const resourceOpenTargetSchema = z.enum(
 )
 
 const resourceIdSchema = uuidString('资源 ID 无效')
-const resourceNameSchema = nonBlankString('请输入名称')
+const resourceNameSchema = nonBlankString('请输入名称').max(128, '资源名称不能超过 128 个字符')
 const resourceCodeSchema = nonBlankString('请输入权限编码')
 const optionalKeywordSchema = optionalTrimmedQueryString()
 const optionalStatusQuerySchema = optionalNumericQueryValue(resourceStatusSchema)

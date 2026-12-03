@@ -24,7 +24,7 @@ export const roleStatusSchema = z.literal(
 
 const roleIdSchema = uuidString('角色 ID 无效')
 const resourceIdSchema = uuidString('资源 ID 无效')
-const roleNameSchema = nonBlankString('请输入名称')
+const roleNameSchema = nonBlankString('请输入名称').max(128, '角色名称不能超过 128 个字符')
 const roleCodeSchema = nonBlankString('请输入编码')
 
 const optionalKeywordSchema = optionalTrimmedQueryString()

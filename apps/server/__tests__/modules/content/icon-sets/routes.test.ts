@@ -1,4 +1,5 @@
 import {
+  CUSTOM_ICON_UPLOAD_MAX_FILES,
   ICON_CURSOR_MAX_LENGTH,
   type BuiltinIconListResponse,
   type BuiltinIconSetListResponse,
@@ -726,6 +727,50 @@ describe('icon set routes', () => {
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ message: '请求体无效' })
   })
+
+  dbTest(
+    'accepts a full icon batch and rejects an extra file before reading any SVG',
+    async ({ db }) => {
+      const { authHeaders } = await createSystemAccessFixture(db, {
+        accessCodes: ['content:icon-set:create'],
+      })
+      const app = createApp(db)
+      const set = await app.request(
+        '/api/content/icon-sets/custom',
+        jsonRequest({ prefix: 'marks', name: 'Marks' }, { method: 'POST', headers: authHeaders }),
+      )
+      expect(set.status).toBe(201)
+
+      const form = new FormData()
+      const file = new File([createSvg(16, createRect('#000'))], 'mark.svg')
+      for (let i = 0; i < CUSTOM_ICON_UPLOAD_MAX_FILES; i++) {
+        form.append('files', file)
+      }
+      form.set(
+        'metadata',
+        JSON.stringify(Array.from({ length: CUSTOM_ICON_UPLOAD_MAX_FILES }, () => ({}))),
+      )
+      const upload = () =>
+        app.request('/api/content/icon-sets/custom/marks/icons', {
+          method: 'POST',
+          headers: authHeaders,
+          body: form,
+        })
+
+      const accepted = await upload()
+      expect(accepted.status).toBe(200)
+      const body = (await accepted.json()) as CustomIconUploadResponse
+      expect(body.results).toHaveLength(CUSTOM_ICON_UPLOAD_MAX_FILES)
+
+      const readFile = vi.spyOn(File.prototype, 'text')
+      form.delete('metadata')
+      form.append('files', file)
+      const rejected = await upload()
+      expect(rejected.status).toBe(400)
+      expect(await rejected.json()).toEqual({ message: '最多可上传 100 个 SVG 文件' })
+      expect(readFile).not.toHaveBeenCalled()
+    },
+  )
 
   dbTest('rejects oversized custom icon upload bodies', async ({ db: database }) => {
     const authenticated = await createSystemAccessFixture(database, {

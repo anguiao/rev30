@@ -2,10 +2,11 @@ import { flushPromises, mount, type DOMWrapper, type VueWrapper } from '@vue/tes
 import { defineComponent, h, type PropType } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NDialogProvider, NDrawer, NDrawerContent, NRadioGroup, NUpload } from 'naive-ui'
-import type {
-  CustomIconItem,
-  CustomIconUploadResponse,
-  CustomIconUploadResult,
+import {
+  CUSTOM_ICON_UPLOAD_MAX_FILES,
+  type CustomIconItem,
+  type CustomIconUploadResponse,
+  type CustomIconUploadResult,
 } from '@rev30/contracts'
 import { uploadCustomIcons } from '../../../../src/features/icons/requests'
 import IconUploadDrawer from '../../../../src/features/icons/forms/IconUploadDrawer.vue'
@@ -208,6 +209,45 @@ describe('IconUploadDrawer', () => {
 
     await clickButton(wrapper, '完成')
     expect(wrapper.emitted('update:show')).toEqual([[false]])
+  })
+
+  it('only warns when a selection would exceed the pending file limit', async () => {
+    const wrapper = mountDrawer()
+    uploadCustomIconsMock.mockResolvedValueOnce(result({ status: 'failed', message: 'SVG 无效' }))
+    await selectFiles(wrapper, svgFile('retry.svg'))
+    await submitUpload(wrapper)
+
+    const files = Array.from({ length: CUSTOM_ICON_UPLOAD_MAX_FILES }, (_, i) =>
+      svgFile(`icon-${i}.svg`),
+    )
+    const limitMessage = '最多可选择 100 个 SVG 文件'
+    const extra = svgFile('extra.svg')
+    await selectFiles(wrapper, ...files)
+    expect(wrapper.text()).not.toContain(limitMessage)
+
+    const failedRow = wrapper.find('li[aria-label="retry.svg"]')
+    await selectFiles(failedRow, extra)
+    expect(wrapper.text()).toContain(limitMessage)
+    expect(failedRow.text()).toContain('上传失败')
+
+    const last = files.at(-1)!
+    await wrapper.get(`button[aria-label="移除 ${last.name}"]`).trigger('click')
+    expect(wrapper.text()).not.toContain(limitMessage)
+    await selectFiles(wrapper, last, extra)
+    expect(wrapper.text()).toContain(limitMessage)
+    expect(wrapper.find('[aria-label="extra.svg"]').exists()).toBe(false)
+
+    uploadCustomIconsMock.mockResolvedValueOnce({
+      results: files.map(() => ({ status: 'created', icon: uploadedIcon })),
+    })
+    await submitUpload(wrapper)
+    expect(uploadCustomIconsMock).toHaveBeenLastCalledWith('acme', {
+      duplicateStrategy: 'skip',
+      files,
+    })
+    expect(wrapper.text()).not.toContain(limitMessage)
+    await selectFiles(wrapper, extra)
+    expect(button(wrapper, '上传 1 个文件').element.disabled).toBe(false)
   })
 
   it('keeps successful files in the same list and only uploads newly added files', async () => {

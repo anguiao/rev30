@@ -1,4 +1,5 @@
 import {
+  CUSTOM_ICON_UPLOAD_MAX_FILES,
   customIconDuplicateStrategySchema,
   customIconParamSchema,
   customIconSetCreateSchema,
@@ -107,7 +108,15 @@ const iconUploadFormSchema = z
     files: z
       .union([uploadFileSchema, uploadFileSchema.array()])
       .transform((value) => (Array.isArray(value) ? value : [value]))
-      .pipe(uploadFileSchema.array().min(1)),
+      .pipe(
+        uploadFileSchema
+          .array()
+          .min(1)
+          .max(
+            CUSTOM_ICON_UPLOAD_MAX_FILES,
+            `最多可上传 ${CUSTOM_ICON_UPLOAD_MAX_FILES} 个 SVG 文件`,
+          ),
+      ),
     metadata: iconUploadMetadataFormFieldSchema,
   })
   .refine(({ files, metadata }) => metadata === undefined || metadata.length === files.length, {
@@ -117,7 +126,10 @@ const iconUploadFormSchema = z
 
 const iconUploadFormValidator = zValidator('form', iconUploadFormSchema, (result, c) => {
   if (!result.success) {
-    return c.json({ message: '请求体无效' }, 400)
+    const fileCountIssue = result.error.issues.find(
+      (issue) => issue.code === 'too_big' && issue.path[0] === 'files',
+    )
+    return c.json({ message: fileCountIssue?.message ?? '请求体无效' }, 400)
   }
 })
 

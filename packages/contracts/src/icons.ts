@@ -92,6 +92,7 @@ const CUSTOM_ICON_SET_NAME_MAX_LENGTH = 80
 const CUSTOM_ICON_SET_DESCRIPTION_MAX_LENGTH = 300
 export const CUSTOM_ICON_KEYWORD_MAX_LENGTH = 40
 export const CUSTOM_ICON_KEYWORDS_MAX_ITEMS = 20
+export const CUSTOM_ICON_UPLOAD_MAX_FILES = 100
 
 const customIconKeywordSchema = z
   .string()
@@ -242,7 +243,9 @@ export const customIconDuplicateStrategySchema = z.enum(['skip', 'replace'], 'é‡
 export const customIconUploadMetadataItemSchema = z
   .object({ keywords: customIconKeywordsSchema.optional() })
   .strict()
-export const customIconUploadMetadataSchema = z.array(customIconUploadMetadataItemSchema)
+export const customIconUploadMetadataSchema = z
+  .array(customIconUploadMetadataItemSchema)
+  .max(CUSTOM_ICON_UPLOAD_MAX_FILES)
 
 export const customIconFormSchema = z.object({
   name: z.string().trim().pipe(customIconNameInputSchema),

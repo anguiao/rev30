@@ -17,6 +17,7 @@ import {
   type UploadOnChange,
 } from 'naive-ui'
 import {
+  CUSTOM_ICON_UPLOAD_MAX_FILES,
   customIconUploadMetadataItemSchema,
   type CustomIconDuplicateStrategy,
   type CustomIconUploadMetadata,
@@ -46,6 +47,13 @@ type UploadEntry = {
 
 const entries = ref<UploadEntry[]>([])
 const pendingEntries = computed(() => entries.value.filter((entry) => entry.result === null))
+const showFileLimitWarning = ref(false)
+watch(
+  () => pendingEntries.value.length,
+  (count) => {
+    if (count < CUSTOM_ICON_UPLOAD_MAX_FILES) showFileLimitWarning.value = false
+  },
+)
 const summary = computed(() => {
   const labels = { created: '新增', replaced: '替换', skipped: '跳过', failed: '失败' } as const
   const parts = Object.entries(labels).flatMap(([status, label]) => {
@@ -113,8 +121,16 @@ const {
 })
 const uploadingItems = computed(() => (isUploading.value ? uploadVariables.value!.items : []))
 
+function canAddFile() {
+  if (isUploading.value) return false
+  if (pendingEntries.value.length < CUSTOM_ICON_UPLOAD_MAX_FILES) return true
+
+  showFileLimitWarning.value = true
+  return false
+}
+
 const addFile: UploadOnChange = ({ file }) => {
-  if (!(file.file instanceof File) || isUploading.value) return
+  if (!(file.file instanceof File) || !canAddFile()) return
 
   entries.value.push({
     id: file.id,
@@ -131,6 +147,7 @@ function removeFile(entry: UploadEntry) {
 }
 
 function reselectFile(entry: UploadEntry, file: File) {
+  if (!canAddFile()) return
   entry.file = file
   entry.result = null
   entry.keywordError = null
@@ -264,6 +281,10 @@ const { requestClose, handleDrawerShowUpdate } = useDrawerUnsavedChangesGuard({
                   继续添加
                 </NButton>
               </NUpload>
+
+              <NAlert v-if="showFileLimitWarning" type="warning" :show-icon="false">
+                最多可选择 {{ CUSTOM_ICON_UPLOAD_MAX_FILES }} 个 SVG 文件
+              </NAlert>
 
               <ul v-if="entries.length > 0" class="space-y-3" aria-label="上传文件">
                 <IconUploadItem

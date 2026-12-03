@@ -76,6 +76,7 @@ describe('auth schemas', () => {
         createdAt: '2026-04-30T00:00:00.000Z',
         updatedAt: '2026-04-30T00:00:00.000Z',
       },
+      isAdmin: false,
       accessCodes: ['system', 'system:user', 'system:user:list'],
       menus: [
         {

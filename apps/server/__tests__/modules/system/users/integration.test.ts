@@ -207,8 +207,8 @@ describe('user routes', () => {
 
       await assignResourcesToRole(database, scopedRole.id, ['system:user:list'])
       await assignResourcesToRole(database, disabledScopedRole.id, ['system:user:list'])
-      await assignResourcesToRole(database, privilegedRole.id, ['system:resource:delete'])
-      await assignResourcesToRole(database, disabledPrivilegedRole.id, ['system:resource:delete'])
+      await assignResourcesToRole(database, privilegedRole.id, ['system:config:update'])
+      await assignResourcesToRole(database, disabledPrivilegedRole.id, ['system:config:update'])
 
       const [adminRole] = await database
         .select()
@@ -331,7 +331,7 @@ describe('user routes', () => {
         name: 'Privileged Ordinary Role',
         code: 'privileged-ordinary-role',
       })
-      await assignResourcesToRole(database, privilegedRole.id, ['system:resource:delete'])
+      await assignResourcesToRole(database, privilegedRole.id, ['system:config:update'])
 
       const [adminRole] = await database
         .select()

@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { describe, expect, vi } from 'vitest'
+import { describe, expect } from 'vitest'
 import type { z } from 'zod'
 import { Hono } from 'hono'
-import { eq, inArray } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import {
   RESOURCE_OPEN_TARGET_BLANK,
   RESOURCE_OPEN_TARGET_SELF,
@@ -22,9 +22,6 @@ import {
 import { systemRoleResources, systemRoles, systemResources } from '../../../../src/db/schema'
 import { createProtectedSystemRouteTestApp, createSystemAccessFixture } from '../../../helpers/auth'
 import { dbTest, type TestDatabase } from '../../../fixtures/database'
-import { createSystemResourceFixture } from '../../../helpers/system'
-import { ResourceMutationForbiddenError } from '../../../../src/modules/system/resources/errors'
-import { createResourceRepository } from '../../../../src/modules/system/resources/repository'
 import { createResourceRoutes } from '../../../../src/modules/system/resources/routes'
 import { expectJsonResponse, jsonRequest } from '../../../helpers/http'
 
@@ -101,220 +98,48 @@ describe('resource routes', () => {
   )
 
   dbTest(
-    'limits non-admin resource mutations to the actor access scope',
-    async ({ db: database }) => {
-      const actor = await createSystemAccessFixture(database, {
-        accessCodes: [
-          'system',
-          'system:user',
-          'system:user:list',
-          'system:user:create',
-          'system:user:update',
-          'system:user:delete',
-          'system:user:reset-password',
-          'system:resource:create',
-          'system:resource:list',
-          'system:resource:update',
-          'system:resource:delete',
-        ],
-        usernamePrefix: 'limited-resource-manager',
-      })
-      const app = await createTestApp(database, actor.authHeaders)
-      const resources = await database
-        .select()
-        .from(systemResources)
-        .where(
-          inArray(systemResources.code, [
-            'system',
-            'system:user',
-            'system:user:list',
-            'system:resource',
-            'system:resource:update',
-            'system:config:update',
-          ]),
-        )
-      const resourcesByCode = new Map(resources.map((resource) => [resource.code, resource]))
-      const systemRoot = resourcesByCode.get('system')
-      const userMenu = resourcesByCode.get('system:user')
-      const userList = resourcesByCode.get('system:user:list')
-      const resourceMenu = resourcesByCode.get('system:resource')
-      const resourceUpdate = resourcesByCode.get('system:resource:update')
-      const configUpdate = resourcesByCode.get('system:config:update')
-
-      if (
-        !systemRoot ||
-        !userMenu ||
-        !userList ||
-        !resourceMenu ||
-        !resourceUpdate ||
-        !configUpdate
-      ) {
-        throw new Error('Expected seeded resources')
-      }
-
-      const scopedCreate = await createResource(app, {
-        type: RESOURCE_TYPE_ACTION,
-        name: 'Scoped Custom Action',
-        code: 'system:user:scoped-custom',
-        parentId: userMenu.id,
-      })
-      expect(scopedCreate.response.status).toBe(201)
-
-      const rootCreate = await app.request('/api/system/resources', {
-        method: 'POST',
-        body: JSON.stringify({
-          type: RESOURCE_TYPE_DIRECTORY,
-          name: 'Unauthorized Root',
-          code: 'unauthorized-root',
-        }),
-        headers: { 'content-type': 'application/json' },
-      })
-      expect(rootCreate.status).toBe(403)
-
-      const incompleteParentSubtreeCreate = await app.request('/api/system/resources', {
-        method: 'POST',
-        body: JSON.stringify({
-          type: RESOURCE_TYPE_ACTION,
-          name: 'Incomplete Parent Subtree Child',
-          code: 'system:incomplete-parent-subtree-child',
-          parentId: systemRoot.id,
-        }),
-        headers: { 'content-type': 'application/json' },
-      })
-      expect(incompleteParentSubtreeCreate.status).toBe(403)
-
-      const outOfScopeCreate = await app.request('/api/system/resources', {
-        method: 'POST',
-        body: JSON.stringify({
-          type: RESOURCE_TYPE_ACTION,
-          name: 'Out-of-scope Child',
-          code: 'system:resource:out-of-scope-child',
-          parentId: resourceMenu.id,
-        }),
-        headers: { 'content-type': 'application/json' },
-      })
-      expect(outOfScopeCreate.status).toBe(403)
-
-      const missingParentCreate = await app.request('/api/system/resources', {
-        method: 'POST',
-        body: JSON.stringify({
-          type: RESOURCE_TYPE_ACTION,
-          name: 'Missing Parent',
-          code: 'missing-parent-child',
-          parentId: randomUUID(),
-        }),
-        headers: { 'content-type': 'application/json' },
-      })
-      expect(missingParentCreate.status).toBe(400)
-      expect(await missingParentCreate.json()).toEqual({ message: '上级权限资源不存在' })
-
-      const scopedUpdate = await app.request(`/api/system/resources/${resourceUpdate.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          name: 'Scoped Edit Resources',
-          code: resourceUpdate.code,
-          parentId: resourceMenu.id,
-        }),
-        headers: { 'content-type': 'application/json' },
-      })
-      expect(scopedUpdate.status).toBe(200)
-
-      const codeChange = await app.request(`/api/system/resources/${userList.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ code: 'system:user:list-renamed' }),
-        headers: { 'content-type': 'application/json' },
-      })
-      expect(codeChange.status).toBe(403)
-      expect(await codeChange.json()).toEqual({ message: '非管理员不能修改权限编码' })
-
-      for (const parentId of [null, systemRoot.id, resourceMenu.id]) {
-        const response = await app.request(`/api/system/resources/${userList.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ parentId }),
-          headers: { 'content-type': 'application/json' },
-        })
-        expect(response.status).toBe(403)
-      }
-
-      const outOfScopeUpdate = await app.request(`/api/system/resources/${configUpdate.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ name: 'Unauthorized Update' }),
-        headers: { 'content-type': 'application/json' },
-      })
-      expect(outOfScopeUpdate.status).toBe(403)
-
-      const outOfScopeDelete = await app.request(`/api/system/resources/${configUpdate.id}`, {
-        method: 'DELETE',
-      })
-      expect(outOfScopeDelete.status).toBe(403)
-
-      for (const body of [
-        { status: RESOURCE_STATUS_DISABLED },
-        { type: RESOURCE_TYPE_ACTION },
-        { parentId: userMenu.id },
-      ]) {
-        const response = await app.request(`/api/system/resources/${systemRoot.id}`, {
-          method: 'PATCH',
-          body: JSON.stringify(body),
-          headers: { 'content-type': 'application/json' },
-        })
-
-        expect(response.status).toBe(403)
-        expect(await response.json()).toEqual({
-          message: '不能管理超出自身权限范围的资源',
-        })
-      }
-
-      const ancestorDelete = await app.request(`/api/system/resources/${systemRoot.id}`, {
-        method: 'DELETE',
-      })
-      expect(ancestorDelete.status).toBe(403)
-    },
-  )
-
-  dbTest(
-    'rejects an out-of-scope target before the tree lock and checks descendants in one query',
+    'allows an admin to maintain a directory with unassigned and disabled children',
     async ({ db }) => {
-      const root = await createSystemResourceFixture(db, { code: 'root', name: 'Root' })
-      const child = await createSystemResourceFixture(db, {
-        code: 'child',
-        name: 'Child',
-        parentId: root.id,
+      const app = await createTestApp(db)
+      const { body: directory } = await createResource(app, {
+        type: RESOURCE_TYPE_DIRECTORY,
+        name: 'Reports',
+        code: 'reports',
       })
-      const leaf = await createSystemResourceFixture(db, {
-        code: 'leaf',
-        name: 'Leaf',
-        parentId: child.id,
+      const { body: action } = await createResource(app, {
+        parentId: directory.id,
+        type: RESOURCE_TYPE_ACTION,
+        name: 'Export',
+        code: 'reports:export',
         status: RESOURCE_STATUS_DISABLED,
       })
-      const repository = createResourceRepository(db)
-      const access = { isAdmin: false, accessCodes: [root.code, child.code] }
-      const prepare = vi.spyOn(db._.session, 'prepareQuery')
-      const resourceQueries = () =>
-        prepare.mock.calls
-          .map(([query]) => query.sql)
-          .filter(
-            (query) =>
-              query.includes('"system_resources"') || query.includes('pg_advisory_xact_lock'),
-          )
-
-      await expect(repository.update(leaf.id, { name: 'Renamed' }, access)).rejects.toThrow(
-        ResourceMutationForbiddenError,
+      await createResource(app, {
+        parentId: directory.id,
+        type: RESOURCE_TYPE_ACTION,
+        name: 'View',
+        code: 'reports:view',
+      })
+      const renamed = await app.request(
+        `/api/system/resources/${directory.id}`,
+        jsonRequest({ name: 'Team Reports' }, { method: 'PATCH' }),
       )
-      expect(resourceQueries()).toEqual([expect.stringContaining('from "system_resources"')])
-      expect(resourceQueries()[0]).not.toMatch(/for update/i)
-
-      prepare.mockClear()
-      await expect(repository.update(root.id, { name: 'Renamed' }, access)).rejects.toThrow(
-        ResourceMutationForbiddenError,
+      expect(renamed.status).toBe(200)
+      const enabled = await app.request(
+        `/api/system/resources/${action.id}`,
+        jsonRequest({ status: RESOURCE_STATUS_ENABLED }, { method: 'PATCH' }),
       )
-      const queries = resourceQueries()
-      expect(queries).toEqual([
-        expect.stringContaining('from "system_resources"'),
-        expect.stringContaining('pg_advisory_xact_lock'),
-        expect.stringMatching(/with recursive/i),
-      ])
-      expect(queries.join('\n')).not.toMatch(/for update/i)
+      expect(enabled.status).toBe(200)
+
+      const viewer = await createSystemAccessFixture(db, {
+        accessCodes: ['system:resource:list', 'reports', 'reports:export'],
+      })
+      const viewerApp = await createTestApp(db, viewer.authHeaders)
+      expect((await viewerApp.request('/api/system/resources/tree')).status).toBe(200)
+      const denied = await viewerApp.request(
+        `/api/system/resources/${action.id}`,
+        jsonRequest({ status: RESOURCE_STATUS_DISABLED }, { method: 'PATCH' }),
+      )
+      expect(denied.status).toBe(403)
     },
   )
 

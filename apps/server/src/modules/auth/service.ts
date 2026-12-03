@@ -134,8 +134,7 @@ export function createAuthService(database: Db, config: AuthConfig) {
             expiresIn: tokens.accessExpiresIn,
             user,
             mustChangePassword: account.credential.mustChangePassword,
-            accessCodes: access.accessCodes,
-            menus: access.menus,
+            ...access,
           }
         },
         (tx, now) => recordFailure(tx, null, LOGIN_FAILURE_REASON_RATE_LIMITED, now),
@@ -195,8 +194,7 @@ export function createAuthService(database: Db, config: AuthConfig) {
         tokenType: 'Bearer' as const,
         expiresIn: tokens.accessExpiresIn,
         user,
-        accessCodes: access.accessCodes,
-        menus: access.menus,
+        ...access,
       }
     },
 
@@ -290,9 +288,7 @@ export function createAuthService(database: Db, config: AuthConfig) {
       return {
         user,
         currentSessionId: verified.sessionId,
-        accessCodes: access.accessCodes,
-        menus: access.menus,
-        isAdmin: access.isAdmin,
+        ...access,
       }
     },
 
@@ -366,8 +362,7 @@ export function createAuthService(database: Db, config: AuthConfig) {
             tokenType: 'Bearer' as const,
             expiresIn: tokens.accessExpiresIn,
             user,
-            accessCodes: access.accessCodes,
-            menus: access.menus,
+            ...access,
           }
         },
       )

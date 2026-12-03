@@ -2,7 +2,13 @@
 import type { ResourceStatus } from '@rev30/contracts'
 import { computed, h, ref, watch } from 'vue'
 import { useQuery, useQueryCache } from '@pinia/colada'
-import type { ButtonProps, DataTableColumns, DataTableRowKey, SelectOption } from 'naive-ui'
+import type {
+  ButtonProps,
+  DataTableColumn,
+  DataTableColumns,
+  DataTableRowKey,
+  SelectOption,
+} from 'naive-ui'
 import {
   NAlert,
   NButton,
@@ -34,6 +40,7 @@ import {
 } from '@rev30/utils'
 import { useAdminPageTitle } from '../../../composables/useAdminPageTitle'
 import { useDrawer } from '../../../composables/useDrawer'
+import { useAuthStore } from '../../../stores/auth'
 import { getErrorMessage } from '../../../utils/error'
 import {
   STATUS_FILTER_ALL,
@@ -48,6 +55,7 @@ import { renderTableActionButton, renderTableActions } from '../../../utils/ui'
 
 const pageTitle = useAdminPageTitle('权限资源')
 
+const auth = useAuthStore()
 const message = useMessage()
 const dialog = useDialog()
 const queryCache = useQueryCache()
@@ -230,7 +238,7 @@ const typeOptions: SelectOption[] = [
   { label: resourceTypeLabels[RESOURCE_TYPE_ACTION], value: RESOURCE_TYPE_ACTION },
 ]
 
-const columns: DataTableColumns<ResourceTreeNode> = [
+const resourceColumns: DataTableColumns<ResourceTreeNode> = [
   {
     title: '名称',
     key: 'name',
@@ -284,38 +292,40 @@ const columns: DataTableColumns<ResourceTreeNode> = [
     minWidth: 180,
     render: (resource) => formatDisplayDateTime(resource.createdAt),
   },
-  {
-    title: '操作',
-    key: 'actions',
-    width: 180,
-    fixed: 'right',
-    render: (resource) =>
-      renderTableActions([
-        canCreateChildResource(resource)
-          ? renderTableActionButton({
-              label: '新增下级',
-              accessCode: 'system:resource:create',
-              dataTest: 'resources-create-child',
-              onClick: () => openResourceFormDrawer(null, resource.id),
-            })
-          : null,
-        renderTableActionButton({
-          label: '编辑',
-          accessCode: ['system:resource:update', 'system:resource:list'],
-          dataTest: 'resources-edit',
-          onClick: () => openResourceFormDrawer(resource.id),
-        }),
-        renderTableActionButton({
-          label: '删除',
-          accessCode: 'system:resource:delete',
-          type: 'error',
-          dataTest: 'resources-delete',
-          disabled: !isLeafInTree(rawTree.value, resource.id),
-          onClick: () => confirmDeleteResource(resource),
-        }),
-      ]),
-  },
 ]
+
+const actionsColumn: DataTableColumn<ResourceTreeNode> = {
+  title: '操作',
+  key: 'actions',
+  width: 180,
+  fixed: 'right',
+  render: (resource) =>
+    renderTableActions([
+      canCreateChildResource(resource)
+        ? renderTableActionButton({
+            label: '新增下级',
+            dataTest: 'resources-create-child',
+            onClick: () => openResourceFormDrawer(null, resource.id),
+          })
+        : null,
+      renderTableActionButton({
+        label: '编辑',
+        dataTest: 'resources-edit',
+        onClick: () => openResourceFormDrawer(resource.id),
+      }),
+      renderTableActionButton({
+        label: '删除',
+        type: 'error',
+        dataTest: 'resources-delete',
+        disabled: !isLeafInTree(rawTree.value, resource.id),
+        onClick: () => confirmDeleteResource(resource),
+      }),
+    ]),
+}
+
+const columns = computed(() =>
+  auth.isAdmin ? [...resourceColumns, actionsColumn] : resourceColumns,
+)
 </script>
 
 <template>
@@ -326,7 +336,7 @@ const columns: DataTableColumns<ResourceTreeNode> = [
         <p class="mt-1 text-sm text-stone-500 dark:text-zinc-400">共 {{ visibleCount }} 个</p>
       </div>
       <NButton
-        v-can="'system:resource:create'"
+        v-if="auth.isAdmin"
         data-test="resources-create"
         type="primary"
         @click="openResourceFormDrawer()"
@@ -393,7 +403,7 @@ const columns: DataTableColumns<ResourceTreeNode> = [
     </section>
 
     <ResourceFormDrawer
-      v-if="hasOpenedResourceDrawer"
+      v-if="auth.isAdmin && hasOpenedResourceDrawer"
       v-model:show="isResourceDrawerVisible"
       :resource-id="editingResourceId"
       :parent-id="selectedParentResourceId"

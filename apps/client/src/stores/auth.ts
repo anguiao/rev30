@@ -14,6 +14,7 @@ export const useAuthStore = defineStore('auth', () => {
   const menus = ref<ResourceTreeNode[]>([])
   const user = ref<User | null>(null)
   const isReady = ref(false)
+  const isAdmin = ref(false)
 
   const isAuthenticated = computed(() => accessToken.value !== null && user.value !== null)
 
@@ -33,6 +34,7 @@ export const useAuthStore = defineStore('auth', () => {
     accessCodes.value = session.accessCodes
     menus.value = session.menus
     user.value = session.user
+    isAdmin.value = session.isAdmin
     isReady.value = true
   }
 
@@ -45,6 +47,7 @@ export const useAuthStore = defineStore('auth', () => {
     accessCodes.value = []
     menus.value = []
     user.value = null
+    isAdmin.value = false
     isReady.value = true
   }
 
@@ -67,6 +70,7 @@ export const useAuthStore = defineStore('auth', () => {
     user,
     isReady,
     isAuthenticated,
+    isAdmin,
     visibleMenus,
     accessibleRoutePaths,
     setSession,

@@ -17,13 +17,11 @@ import { and, asc, count, desc, eq, ilike, inArray, isNull, or, sql } from 'driz
 import { makePgArray } from 'drizzle-orm/pg-core'
 import type { Db, DbExecutor, DbReader } from '../../../db'
 import { systemRoleResources, systemResources } from '../../../db/schema'
-import type { UserAccess } from '../../auth/access'
 import {
   ResourceDeleteConflictError,
   ResourceInvalidParentError,
   ResourceInvalidTypeFieldsError,
   ResourceMoveConflictError,
-  ResourceMutationForbiddenError,
   ResourceRoleAuthorizationConflictError,
 } from './errors'
 import type { ResourceRow, ResourceTreeOptionEntry } from './mapper'
@@ -75,77 +73,14 @@ export async function lockResourceTree(executor: DbExecutor) {
   await executor.execute(sql`SELECT pg_advisory_xact_lock(hashtext('resource-tree'))`)
 }
 
-async function assertMutationTargetsInScope(
-  executor: DbReader,
-  resourceId: string | null,
-  access: UserAccess,
-  newParentId?: string | null,
-) {
-  if (access.isAdmin) return
-  if (resourceId === null) {
-    throw new ResourceMutationForbiddenError('access-scope')
-  }
-
-  const { id, parentId, code, deletedAt } = systemResources
-  const ids = newParentId ? [resourceId, newParentId] : [resourceId]
-  const rows = await executor
-    .select({ id, parentId, code })
+async function findActiveResourceById(executor: DbReader, id: string) {
+  const [resource] = await executor
+    .select()
     .from(systemResources)
-    .where(and(inArray(id, ids), isNull(deletedAt)))
-  const resource = rows.find((row) => row.id === resourceId)
-  if (!resource) return
+    .where(and(eq(systemResources.id, id), isNull(systemResources.deletedAt)))
+    .limit(1)
 
-  const moving = newParentId !== undefined && newParentId !== resource.parentId
-  const targets = moving ? rows : [resource]
-  if (
-    (moving && newParentId === null) ||
-    targets.some((row) => !access.accessCodes.includes(row.code))
-  ) {
-    throw new ResourceMutationForbiddenError('access-scope')
-  }
-}
-
-// The tree lock keeps the checked subtree stable through the write.
-async function findResourceInScope(executor: DbReader, resourceId: string, access: UserAccess) {
-  const { id, parentId, code, deletedAt } = systemResources
-  const notDeleted = isNull(deletedAt)
-  const outsideScope = access.isAdmin
-    ? sql<boolean>`false`
-    : sql<boolean>`EXISTS (
-        WITH RECURSIVE subtree(resource_id, resource_code) AS (
-          SELECT ${id}, ${code} FROM ${systemResources}
-          WHERE ${id} = ${resourceId} AND ${notDeleted}
-          UNION
-          SELECT ${id}, ${code} FROM ${systemResources}
-          JOIN subtree ON ${parentId} = subtree.resource_id
-          WHERE ${notDeleted}
-        )
-        SELECT 1 FROM subtree WHERE resource_code <> ALL(${makePgArray(access.accessCodes)}::text[])
-      )`
-  const [row] = await executor
-    .select({ resource: systemResources, outsideScope })
-    .from(systemResources)
-    .where(and(eq(id, resourceId), notDeleted))
-
-  if (row?.outsideScope) {
-    throw new ResourceMutationForbiddenError('access-scope')
-  }
-
-  return row?.resource
-}
-
-async function assertResourceParentInScope(
-  executor: DbReader,
-  parentId: string | null,
-  access: UserAccess,
-) {
-  if (parentId === null) {
-    if (!access.isAdmin) {
-      throw new ResourceMutationForbiddenError('access-scope')
-    }
-  } else if (!(await findResourceInScope(executor, parentId, access))) {
-    throw new ResourceInvalidParentError()
-  }
+  return resource
 }
 
 async function hasActiveChildren(executor: DbReader, id: string) {
@@ -326,14 +261,8 @@ export function createResourceRepository(database: Db) {
       }
     },
 
-    async findActiveById(id: string) {
-      const rows = await database
-        .select()
-        .from(systemResources)
-        .where(and(eq(systemResources.id, id), isNull(systemResources.deletedAt)))
-        .limit(1)
-
-      return rows[0]
+    findActiveById(id: string) {
+      return findActiveResourceById(database, id)
     },
 
     async findActiveByIds(ids: string[]) {
@@ -363,11 +292,12 @@ export function createResourceRepository(database: Db) {
         .orderBy(...resourceSortOrder())
     },
 
-    async create(input: ResourceCreateInput, access: UserAccess) {
-      await assertMutationTargetsInScope(database, input.parentId, access)
+    async create(input: ResourceCreateInput) {
       return await database.transaction(async (tx) => {
         await lockResourceTree(tx)
-        await assertResourceParentInScope(tx, input.parentId, access)
+        if (input.parentId && !(await findActiveResourceById(tx, input.parentId))) {
+          throw new ResourceInvalidParentError()
+        }
 
         const normalizedInput = normalizeCreateTypeFields(input)
 
@@ -381,26 +311,17 @@ export function createResourceRepository(database: Db) {
       })
     },
 
-    async update(id: string, input: ResourceUpdateInput, access: UserAccess) {
-      await assertMutationTargetsInScope(database, id, access, input.parentId)
+    async update(id: string, input: ResourceUpdateInput) {
       return await database.transaction(async (tx) => {
         await lockResourceTree(tx)
-        const existing = await findResourceInScope(tx, id, access)
+        const existing = await findActiveResourceById(tx, id)
 
         if (!existing) {
           return undefined
         }
 
-        if (!access.isAdmin && input.code !== undefined && input.code !== existing.code) {
-          throw new ResourceMutationForbiddenError('code')
-        }
-
         if (input.parentId) {
           await assertValidResourceMove(tx, existing.id, input.parentId)
-        }
-
-        if (input.parentId !== undefined && input.parentId !== existing.parentId) {
-          await assertResourceParentInScope(tx, input.parentId, access)
         }
 
         const normalizedInput = normalizeUpdateTypeFields(input, existing)
@@ -415,13 +336,12 @@ export function createResourceRepository(database: Db) {
       })
     },
 
-    async softDelete(id: string, access: UserAccess) {
-      await assertMutationTargetsInScope(database, id, access)
+    async softDelete(id: string) {
       const now = new Date()
 
       return await database.transaction(async (tx) => {
         await lockResourceTree(tx)
-        const resource = await findResourceInScope(tx, id, access)
+        const resource = await findActiveResourceById(tx, id)
 
         if (!resource) {
           return undefined

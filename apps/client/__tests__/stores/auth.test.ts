@@ -6,6 +6,7 @@ import { createTestPinia } from '../helpers/pinia'
 
 const session: AuthTokenResponse = {
   ...baseSession,
+  isAdmin: true,
   menus: [
     {
       ...baseSession.menus[0]!,
@@ -38,6 +39,7 @@ describe('auth store', () => {
 
     expect(auth.$state).toEqual({
       accessToken: 'access-token',
+      isAdmin: true,
       accessCodes: session.accessCodes,
       menus: session.menus,
       user: session.user,
@@ -55,6 +57,7 @@ describe('auth store', () => {
     auth.clearSession()
 
     expect(auth.accessToken).toBeNull()
+    expect(auth.isAdmin).toBe(false)
     expect(auth.accessCodes).toEqual([])
     expect(auth.menus).toEqual([])
     expect(auth.user).toBeNull()

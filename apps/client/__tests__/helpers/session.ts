@@ -4,6 +4,7 @@ export const session: AuthTokenResponse = {
   accessToken: 'access-token',
   tokenType: 'Bearer',
   expiresIn: 900,
+  isAdmin: false,
   accessCodes: ['system:user:list', 'system:user:create', 'system:role:update'],
   menus: [
     {

@@ -69,6 +69,7 @@ const mocks = vi.hoisted(() => {
   const authMiddleware = vi.fn(async (c: Context<AuthEnv>, next: Next) => {
     c.set('currentUser', authUser)
     c.set('currentSessionId', '5dfc90f3-9d4d-40f2-a8b9-f7d1863e5ad0')
+    c.set('isAdmin', false)
     c.set('accessCodes', ['system:user:list'])
     c.set('menus', authMenus)
 
@@ -109,6 +110,7 @@ function createSession(refreshToken: string) {
     tokenType: 'Bearer' as const,
     expiresIn: 900,
     user: authUser,
+    isAdmin: false,
     accessCodes: [],
     menus: [],
   }
@@ -302,6 +304,7 @@ describe('auth routes', () => {
     expect(meResponse.status).toBe(200)
     expect(await meResponse.json()).toEqual({
       user: authUser,
+      isAdmin: false,
       accessCodes: ['system:user:list'],
       menus: authMenus,
     })

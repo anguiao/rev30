@@ -5,10 +5,9 @@ import {
   RESOURCE_STATUS_ENABLED,
   RESOURCE_TYPE_DIRECTORY,
   RESOURCE_TYPE_MENU,
-  USER_STATUS_ENABLED,
-  type User,
   type Resource,
 } from '@rev30/contracts'
+import type { UserAccess } from '../../../../src/modules/auth/access'
 import type { createResourceService } from '../../../../src/modules/system/resources/service'
 import { createResourceRoutes } from '../../../../src/modules/system/resources/routes'
 import { expectMissingAccessDenied, jsonRequest } from '../../../helpers/http'
@@ -18,30 +17,6 @@ type ResourceService = ReturnType<typeof createResourceService>
 
 const resourceId = '55555555-5555-4555-8555-555555555555'
 const parentId = '66666666-6666-4666-8666-666666666666'
-const actorId = '77777777-7777-4777-8777-777777777777'
-const userAccess = {
-  accessCodes: [
-    'system:resource:list',
-    'system:resource:create',
-    'system:resource:update',
-    'system:resource:delete',
-  ],
-  isAdmin: false,
-}
-const actor = {
-  id: actorId,
-  username: 'resource-manager',
-  nickname: 'Resource Manager',
-  avatarId: null,
-  email: null,
-  phone: null,
-  status: USER_STATUS_ENABLED,
-  builtIn: false,
-  departments: [],
-  roles: [],
-  createdAt: '2026-05-06T00:00:00.000Z',
-  updatedAt: '2026-05-06T00:00:00.000Z',
-} satisfies User
 const resource = {
   id: resourceId,
   parentId: null,
@@ -80,8 +55,8 @@ vi.mock('../../../../src/modules/system/resources/service', () => ({
   createResourceService: mocks.createResourceService,
 }))
 
-function createTestApp(accessCodes = userAccess.accessCodes) {
-  return createOperationLogRouteTestApp([], { accessCodes, currentUser: actor }).route(
+function createTestApp(access: UserAccess = { isAdmin: true, accessCodes: [] }) {
+  return createOperationLogRouteTestApp([], access).route(
     '/api/system/resources',
     createResourceRoutes({} as never),
   )
@@ -104,42 +79,41 @@ describe('resource routes', () => {
   })
 
   it.each([
-    ['', 'GET', ['system:resource:list'], 'list', null, 200],
-    ['/tree', 'GET', ['system:resource:list'], 'tree', null, 200],
-    ['/options/tree', 'GET', ['system:resource:list'], 'treeOptions', null, 200],
-    [`/${resourceId}`, 'GET', ['system:resource:list'], 'get', null, 200],
-    [
-      '',
-      'POST',
-      ['system:resource:create'],
-      'create',
-      { type: 'directory', name: 'System', code: 'test-system' },
-      201,
-    ],
-    [
-      `/${resourceId}`,
-      'PATCH',
-      ['system:resource:update', 'system:resource:list'],
-      'update',
-      { name: 'Settings' },
-      200,
-    ],
-    [`/${resourceId}`, 'DELETE', ['system:resource:delete'], 'delete', null, 204],
+    ['', 'list'],
+    ['/tree', 'tree'],
+    ['/options/tree', 'treeOptions'],
+    [`/${resourceId}`, 'get'],
+  ] as const)('requires resource list access to read %s', async (path, service) => {
+    const request = (accessCodes: string[]) =>
+      createTestApp({ isAdmin: false, accessCodes }).request(`/api/system/resources${path}`)
+
+    await expectMissingAccessDenied(['system:resource:list'], request)
+    expect(mocks.service[service]).not.toHaveBeenCalled()
+    expect((await request(['system:resource:list'])).status).toBe(200)
+    expect(mocks.service[service]).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['', 'POST', 'create', { type: 'directory', name: 'System', code: 'test-system' }],
+    [`/${resourceId}`, 'PATCH', 'update', { name: 'Settings' }],
+    [`/${resourceId}`, 'DELETE', 'delete', null],
   ] as const)(
-    'executes the required access guard for %s %s',
-    async (path, method, codes, service, body, status) => {
+    'rejects non-admin %s %s even with former write permissions',
+    async (path, method, service, body) => {
+      const app = createTestApp({
+        isAdmin: false,
+        accessCodes: [
+          'system:resource:list',
+          'system:resource:create',
+          'system:resource:update',
+          'system:resource:delete',
+        ],
+      })
       const init = body === null ? { method } : jsonRequest(body, { method })
-      const request = (accessCodes: string[]) =>
-        createTestApp(accessCodes).request(`/api/system/resources${path}`, init)
+      const response = await app.request(`/api/system/resources${path}`, init)
 
-      await expectMissingAccessDenied(codes, request)
-      for (const serviceMock of Object.values(mocks.service)) {
-        expect(serviceMock).not.toHaveBeenCalled()
-      }
-
-      const allowed = await request([...codes])
-      expect(allowed.status).toBe(status)
-      expect(mocks.service[service]).toHaveBeenCalledOnce()
+      expect(response.status).toBe(403)
+      expect(mocks.service[service]).not.toHaveBeenCalled()
     },
   )
 
@@ -198,22 +172,19 @@ describe('resource routes', () => {
       headers: { 'content-type': 'application/json' },
     })
     expect(createResponse.status).toBe(201)
-    expect(mocks.service.create).toHaveBeenCalledWith(
-      {
-        type: RESOURCE_TYPE_DIRECTORY,
-        name: 'System',
-        code: 'test-system',
-        parentId: null,
-        path: null,
-        externalUrl: null,
-        openTarget: RESOURCE_OPEN_TARGET_SELF,
-        icon: null,
-        hidden: false,
-        status: RESOURCE_STATUS_ENABLED,
-        sortOrder: 0,
-      },
-      userAccess,
-    )
+    expect(mocks.service.create).toHaveBeenCalledWith({
+      type: RESOURCE_TYPE_DIRECTORY,
+      name: 'System',
+      code: 'test-system',
+      parentId: null,
+      path: null,
+      externalUrl: null,
+      openTarget: RESOURCE_OPEN_TARGET_SELF,
+      icon: null,
+      hidden: false,
+      status: RESOURCE_STATUS_ENABLED,
+      sortOrder: 0,
+    })
   })
 
   it('delegates update requests by id', async () => {
@@ -225,7 +196,7 @@ describe('resource routes', () => {
       headers: { 'content-type': 'application/json' },
     })
     expect(updateResponse.status).toBe(200)
-    expect(mocks.service.update).toHaveBeenCalledWith(resourceId, { name: 'Settings' }, userAccess)
+    expect(mocks.service.update).toHaveBeenCalledWith(resourceId, { name: 'Settings' })
   })
 
   it('delegates delete requests by id', async () => {
@@ -235,7 +206,7 @@ describe('resource routes', () => {
       method: 'DELETE',
     })
     expect(deleteResponse.status).toBe(204)
-    expect(mocks.service.delete).toHaveBeenCalledWith(resourceId, userAccess)
+    expect(mocks.service.delete).toHaveBeenCalledWith(resourceId)
   })
 
   it('returns query validation errors before calling the resource service', async () => {

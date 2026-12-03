@@ -1,4 +1,5 @@
 import {
+  BUILT_IN_ADMIN_ROLE_CODE,
   RESOURCE_STATUS_ENABLED,
   RESOURCE_TYPE_ACTION,
   ROLE_STATUS_ENABLED,
@@ -11,9 +12,7 @@ import type { Db } from '../../db'
 import { systemRoleResources, systemRoles, systemResources, systemUserRoles } from '../../db/schema'
 import { toResourceTree, type ResourceRow } from '../system/resources/mapper'
 
-export type ResolvedUserAccess = Pick<AuthSessionResponse, 'accessCodes' | 'menus'> & {
-  isAdmin: boolean
-}
+export type ResolvedUserAccess = Pick<AuthSessionResponse, 'accessCodes' | 'menus' | 'isAdmin'>
 
 export type UserAccess = Pick<ResolvedUserAccess, 'accessCodes' | 'isAdmin'>
 
@@ -89,7 +88,7 @@ export function createUserAccessService(database: Db) {
   return {
     async resolveUserAccess(userId: string): Promise<ResolvedUserAccess> {
       const activeRoles = await findActiveRoles(userId)
-      const isAdmin = activeRoles.some((role) => role.code === 'admin')
+      const isAdmin = activeRoles.some((role) => role.code === BUILT_IN_ADMIN_ROLE_CODE)
       const resourceRows = isAdmin
         ? await listEnabledResourcesForAdmin()
         : await listEnabledResourcesForUser(userId)

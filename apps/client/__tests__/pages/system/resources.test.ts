@@ -103,12 +103,13 @@ const resourceTreeResponse: ResourceTreeNode[] = [
   },
 ]
 
-async function mountResourcesPage(accessCodes: string[] = session.accessCodes) {
+async function mountResourcesPage(isAdmin = false, accessCodes = ['system:resource:list']) {
   return mountAuthRoute(
     '/system/resources',
     [{ path: '/system/resources', component: ResourcesPage }],
     {
       ...session,
+      isAdmin,
       accessCodes,
     },
   )
@@ -159,7 +160,7 @@ describe('resources page', () => {
         children: [remainingChild],
       },
     ])
-    const { wrapper } = await mountResourcesPage(['system:resource:create', 'system:resource:list'])
+    const { wrapper } = await mountResourcesPage(true)
     await flushPromises()
 
     wrapper.getComponent(NDataTable).vm.$emit('update:expandedRowKeys', [])
@@ -184,22 +185,24 @@ describe('resources page', () => {
     expect(wrapper.text()).toContain('加载资源树失败')
   })
 
-  it('shows create and row actions according to permissions', async () => {
+  it('only shows write actions for the admin role, regardless of former permission codes', async () => {
     getResourceTreeMock.mockResolvedValue(resourceTreeResponse)
-    const { wrapper: unauthorizedWrapper } = await mountResourcesPage([])
+    const { wrapper: unauthorizedWrapper } = await mountResourcesPage(false, [
+      'system:resource:list',
+      'system:resource:create',
+      'system:resource:update',
+      'system:resource:delete',
+    ])
     await flushPromises()
 
+    expect(unauthorizedWrapper.text()).toContain('Resource List')
+    expect(unauthorizedWrapper.findAll('th').map((cell) => cell.text())).not.toContain('操作')
     expect(unauthorizedWrapper.find('[data-test="resources-create"]').exists()).toBe(false)
     expect(unauthorizedWrapper.find('[data-test="resources-create-child"]').exists()).toBe(false)
     expect(unauthorizedWrapper.find('[data-test="resources-edit"]').exists()).toBe(false)
     expect(unauthorizedWrapper.find('[data-test="resources-delete"]').exists()).toBe(false)
 
-    const { wrapper: authorizedWrapper } = await mountResourcesPage([
-      'system:resource:create',
-      'system:resource:update',
-      'system:resource:list',
-      'system:resource:delete',
-    ])
+    const { wrapper: authorizedWrapper } = await mountResourcesPage(true)
     await flushPromises()
 
     expect(authorizedWrapper.find('[data-test="resources-create"]').exists()).toBe(true)
@@ -210,11 +213,7 @@ describe('resources page', () => {
 
   it('opens create, child create, and edit drawers', async () => {
     getResourceTreeMock.mockResolvedValue(resourceTreeResponse)
-    const { wrapper } = await mountResourcesPage([
-      'system:resource:create',
-      'system:resource:update',
-      'system:resource:list',
-    ])
+    const { wrapper } = await mountResourcesPage(true)
     await flushPromises()
 
     expect(wrapper.find('[data-test="resource-form-drawer"]').exists()).toBe(false)
@@ -244,7 +243,7 @@ describe('resources page', () => {
 
   it('shows a success message and refreshes after drawer saves', async () => {
     getResourceTreeMock.mockResolvedValue(resourceTreeResponse)
-    const { wrapper } = await mountResourcesPage(['system:resource:create', 'system:resource:list'])
+    const { wrapper } = await mountResourcesPage(true)
     await flushPromises()
 
     await wrapper.get('[data-test="resources-create"]').trigger('click')
@@ -258,7 +257,7 @@ describe('resources page', () => {
 
   it('disables row delete when a resource has children', async () => {
     getResourceTreeMock.mockResolvedValue(resourceTreeResponse)
-    const { wrapper } = await mountResourcesPage(['system:resource:delete'])
+    const { wrapper } = await mountResourcesPage(true)
     await flushPromises()
 
     const deleteButtons = wrapper.findAll('[data-test="resources-delete"]')
@@ -274,7 +273,7 @@ describe('resources page', () => {
 
   it('keeps delete disabled for filtered resources with hidden children', async () => {
     getResourceTreeMock.mockResolvedValue(resourceTreeResponse)
-    const { wrapper } = await mountResourcesPage(['system:resource:delete'])
+    const { wrapper } = await mountResourcesPage(true)
     await flushPromises()
 
     const typeSelect = wrapper
@@ -300,7 +299,7 @@ describe('resources page', () => {
   it('deletes a leaf resource after confirmation and refreshes tree', async () => {
     getResourceTreeMock.mockResolvedValue(resourceTreeResponse)
     deleteResourceMock.mockResolvedValue(undefined)
-    const { wrapper } = await mountResourcesPage(['system:resource:delete'])
+    const { wrapper } = await mountResourcesPage(true)
     await flushPromises()
 
     const leafResource = resourceTreeResponse[0]!.children[0]!
@@ -318,7 +317,7 @@ describe('resources page', () => {
   it('keeps delete dialog open when deleting resource fails', async () => {
     getResourceTreeMock.mockResolvedValue(resourceTreeResponse)
     deleteResourceMock.mockRejectedValue(new ApiRequestError(409, '资源已被角色授权，不能删除'))
-    const { wrapper } = await mountResourcesPage(['system:resource:delete'])
+    const { wrapper } = await mountResourcesPage(true)
     await flushPromises()
 
     const deleteButtons = wrapper.findAll('[data-test="resources-delete"]')

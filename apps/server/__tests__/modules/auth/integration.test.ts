@@ -180,6 +180,7 @@ describe('auth routes', () => {
       tokenType: 'Bearer',
       expiresIn: 900,
       mustChangePassword: false,
+      isAdmin: false,
       user: {
         username: 'ada',
         departments: [],
@@ -593,6 +594,7 @@ describe('auth routes', () => {
     const body = (await response.json()) as AuthTokenResponse
 
     expect(response.status).toBe(200)
+    expect(body.isAdmin).toBe(true)
     expect(body.accessCodes).toContain(`${prefix}-system`)
     expect(body.accessCodes).toContain(`${prefix}-system:user`)
     expect(body.accessCodes).toContain(`${prefix}-system:user:list`)

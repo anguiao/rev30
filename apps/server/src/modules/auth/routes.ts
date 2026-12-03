@@ -141,6 +141,7 @@ export function createAuthRoutes(database: Db, authMiddleware: MiddlewareHandler
     .get('/me', (c) =>
       c.json({
         user: c.get('currentUser'),
+        isAdmin: c.get('isAdmin'),
         accessCodes: c.get('accessCodes'),
         menus: c.get('menus'),
       }),

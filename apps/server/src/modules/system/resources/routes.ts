@@ -12,7 +12,7 @@ import {
 import { zValidator } from '@hono/zod-validator'
 import { Hono, type Context } from 'hono'
 import type { Db } from '../../../db'
-import { requireAccess } from '../../../middleware/access'
+import { requireAccess, requireAdmin } from '../../../middleware/access'
 import type { AuthEnv } from '../../../middleware/auth'
 import { operationLog, type OperationLogEnv } from '../../../middleware/operation-log'
 import type { RequestContextEnv } from '../../../middleware/request-context'
@@ -23,7 +23,6 @@ import {
   ResourceRoleAuthorizationConflictError,
   ResourceInvalidTypeFieldsError,
   ResourceMoveConflictError,
-  ResourceMutationForbiddenError,
   ResourceNotFoundError,
 } from './errors'
 import { createResourceService } from './service'
@@ -93,10 +92,6 @@ function resourceErrorResponse(error: unknown, c: Context) {
     return c.json({ message: error.message }, 409)
   }
 
-  if (error instanceof ResourceMutationForbiddenError) {
-    return c.json({ message: error.message }, 403)
-  }
-
   throw error
 }
 
@@ -150,7 +145,7 @@ export function createResourceRoutes(database: Db) {
     )
     .post(
       '/',
-      requireAccess('system:resource:create'),
+      requireAdmin,
       resourceCreateBodyValidator,
       (c, next) =>
         operationLog(c, next, 'system:resource:create', () => {
@@ -161,18 +156,12 @@ export function createResourceRoutes(database: Db) {
       async (c) => {
         const body: ResourceCreateInput = c.req.valid('json')
 
-        return c.json(
-          await service.create(body, {
-            accessCodes: c.get('accessCodes'),
-            isAdmin: c.get('isAdmin'),
-          }),
-          201,
-        )
+        return c.json(await service.create(body), 201)
       },
     )
     .patch(
       '/:id',
-      requireAccess('system:resource:update', 'system:resource:list'),
+      requireAdmin,
       resourceIdValidator,
       resourceUpdateBodyValidator,
       (c, next) =>
@@ -184,17 +173,12 @@ export function createResourceRoutes(database: Db) {
         const { id } = c.req.valid('param')
         const body: ResourceUpdateInput = c.req.valid('json')
 
-        return c.json(
-          await service.update(id, body, {
-            accessCodes: c.get('accessCodes'),
-            isAdmin: c.get('isAdmin'),
-          }),
-        )
+        return c.json(await service.update(id, body))
       },
     )
     .delete(
       '/:id',
-      requireAccess('system:resource:delete'),
+      requireAdmin,
       resourceIdValidator,
       (c, next) =>
         operationLog(c, next, 'system:resource:delete', () => ({
@@ -203,10 +187,7 @@ export function createResourceRoutes(database: Db) {
       async (c) => {
         const { id } = c.req.valid('param')
 
-        await service.delete(id, {
-          accessCodes: c.get('accessCodes'),
-          isAdmin: c.get('isAdmin'),
-        })
+        await service.delete(id)
 
         return c.body(null, 204)
       },

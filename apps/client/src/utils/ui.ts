@@ -4,7 +4,7 @@ import { useAuthStore } from '../stores/auth'
 
 type TableActionOptions = {
   label: string
-  accessCode: string | string[]
+  accessCode?: string | string[]
   type?: ButtonProps['type']
   dataTest?: string
   disabled?: boolean
@@ -42,11 +42,10 @@ export function renderTableActionButton({
   disabled = false,
   onClick,
 }: TableActionOptions) {
-  const auth = useAuthStore()
-  const hasPermission = Array.isArray(accessCode) ? auth.canAll(accessCode) : auth.can(accessCode)
-
-  if (!hasPermission) {
-    return null
+  if (accessCode !== undefined) {
+    const auth = useAuthStore()
+    const hasPermission = Array.isArray(accessCode) ? auth.canAll(accessCode) : auth.can(accessCode)
+    if (!hasPermission) return null
   }
 
   return h(

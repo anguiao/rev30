@@ -20,6 +20,7 @@ export const authLoginSchema = z
 
 export const authSessionResponseSchema = z.object({
   user: userSchema,
+  isAdmin: z.boolean(),
   accessCodes: z.array(z.string().trim().min(1)),
   menus: z.array(resourceTreeNodeSchema),
 })

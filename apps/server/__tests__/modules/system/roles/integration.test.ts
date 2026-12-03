@@ -149,8 +149,8 @@ describe('role routes', () => {
     ])
     const privilegedResourceIds = await findResourceIdsByCodes(database, [
       'system',
-      'system:resource',
-      'system:resource:delete',
+      'system:config',
+      'system:config:update',
     ])
     const disabledResource = await createResource(database, {
       name: 'Disabled Resource',

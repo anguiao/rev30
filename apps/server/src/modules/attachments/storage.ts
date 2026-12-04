@@ -37,28 +37,28 @@ export interface AttachmentStorage {
   delete(key: string): Promise<void>
 }
 
-async function listLocalFiles(
+async function collectLocalFiles(
+  rootPath: string,
   directoryPath: string,
-): Promise<{ modifiedAt: Date; path: string }[]> {
+  files: AttachmentStorageEntry[],
+): Promise<void> {
   let entries
 
   try {
     entries = await readdir(directoryPath, { withFileTypes: true })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return []
+      return
     }
 
     throw error
   }
 
-  const files: { modifiedAt: Date; path: string }[] = []
-
   for (const entry of entries) {
     const entryPath = join(directoryPath, entry.name)
 
     if (entry.isDirectory()) {
-      files.push(...(await listLocalFiles(entryPath)))
+      await collectLocalFiles(rootPath, entryPath, files)
       continue
     }
 
@@ -69,15 +69,16 @@ async function listLocalFiles(
     try {
       const fileStat = await stat(entryPath)
 
-      files.push({ modifiedAt: fileStat.mtime, path: entryPath })
+      files.push({
+        key: relative(rootPath, entryPath).split(sep).join('/'),
+        modifiedAt: fileStat.mtime,
+      })
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         throw error
       }
     }
   }
-
-  return files
 }
 
 function isInsideRoot(rootPath: string, targetPath: string) {
@@ -195,14 +196,10 @@ export class LocalAttachmentStorage implements AttachmentStorage {
 
   async list(prefix: string): Promise<AttachmentStorageEntry[]> {
     const prefixPath = this.resolveKey(prefix)
-    const files = await listLocalFiles(prefixPath)
+    const files: AttachmentStorageEntry[] = []
+    await collectLocalFiles(this.rootPath, prefixPath, files)
 
-    return files
-      .map((file) => ({
-        key: relative(this.rootPath, file.path).split(sep).join('/'),
-        modifiedAt: file.modifiedAt,
-      }))
-      .sort((first, second) => first.key.localeCompare(second.key))
+    return files.sort((first, second) => first.key.localeCompare(second.key))
   }
 
   async delete(key: string): Promise<void> {

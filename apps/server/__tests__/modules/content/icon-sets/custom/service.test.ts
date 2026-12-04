@@ -62,6 +62,9 @@ describe('custom icon set service', () => {
         description: null,
       })
       await expect(service.get('acme')).resolves.toMatchObject({ name: 'Acme Product Icons' })
+      await expect(service.exportIconSet('acme')).resolves.toMatchObject({
+        lastModified: Math.floor(Date.parse(updated.updatedAt) / 1000),
+      })
 
       await service.delete('acme')
       await expect(service.get('acme')).rejects.toBeInstanceOf(CustomIconSetNotFoundError)
@@ -287,7 +290,7 @@ describe('custom icon set service', () => {
           samples: ['brand'],
           palette: false,
         },
-        lastModified: expect.any(Number),
+        lastModified: Math.floor(Date.parse(renamed.updatedAt) / 1000),
         icons: {
           brand: {
             width: 25.9,

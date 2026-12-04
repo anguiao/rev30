@@ -4,10 +4,10 @@ import type { CustomIconEntry, CustomIconSetRow } from './mapper'
 const sampleLimit = 6
 
 function toLastModified(set: CustomIconSetRow, icons: CustomIconEntry[]) {
-  const latest =
-    icons.length > 0
-      ? Math.max(...icons.map((icon) => icon.updatedAt.getTime()))
-      : set.updatedAt.getTime()
+  let latest = (icons[0] ?? set).updatedAt.getTime()
+  for (const icon of icons) {
+    latest = Math.max(latest, icon.updatedAt.getTime())
+  }
 
   return Math.floor(latest / 1000)
 }

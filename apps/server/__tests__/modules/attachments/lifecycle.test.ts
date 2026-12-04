@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, vi } from 'vitest'
 import { ATTACHMENT_CLEANUP_POLICY_UNREFERENCED } from '@rev30/contracts'
 import { and, eq, inArray, sql } from 'drizzle-orm'
+import { PgAsyncPreparedQuery } from 'drizzle-orm/pg-core'
 import { attachmentReferences, attachments, attachmentUploadSessions } from '../../../src/db/schema'
 import {
   cleanupExpiredAttachmentUploadSessions,
@@ -563,6 +564,48 @@ describe('attachment cleanup', () => {
       await expect(storage.get(activeUploadKey)).resolves.toBeDefined()
       await expect(storage.get(activeWritingKey)).resolves.toBeDefined()
       await expect(storage.get(activeWritingTempKey)).resolves.toBeDefined()
+    },
+  )
+
+  dbTest(
+    'only loads matching attachment and session records for each batch of old files',
+    async ({ db }) => {
+      const modifiedAt = new Date(Date.now() - 8 * dayMs)
+      const createdBy = await createUser(db)
+      const activeKey = 'uploads/active.png'
+      const attachment = { createdBy, createdAt: modifiedAt }
+      await createAttachment(db, { ...attachment, storageKey: activeKey })
+      await createAttachment(db, { ...attachment, storageKey: 'uploads/unrelated.png' })
+
+      const writingId = randomUUID()
+      const tempKey = `uploads/${writingId}.png.${randomUUID()}.tmp`
+      const session = {
+        originalName: 'upload.png',
+        expectedSize: 1,
+        usage: 'cleanup',
+        createdBy,
+        expiresAt: new Date(Date.now() + dayMs),
+      }
+      await db
+        .insert(attachmentUploadSessions)
+        .values([{ ...session, id: writingId, state: 'uploading' }, session])
+
+      const orphanKeys = Array.from({ length: 200 }, (_, i) => `uploads/orphan-${i}.bin`)
+      const storage = new LocalAttachmentStorage(await createTempRoot())
+      vi.spyOn(storage, 'list').mockResolvedValue(
+        [activeKey, ...orphanKeys, tempKey].map((key) => ({ key, modifiedAt })),
+      )
+      const deleting = vi.spyOn(storage, 'delete').mockResolvedValue(undefined)
+      const lookups = vi.spyOn(PgAsyncPreparedQuery.prototype, 'execute')
+
+      await expect(
+        cleanupOrphanedAttachmentUploads(db, storage, 7 * dayMs, cleanupOptions()),
+      ).resolves.toEqual({ deletedCount: 200, failedCount: 0 })
+      expect(deleting.mock.calls.map(([key]) => key)).toEqual(orphanKeys)
+      expect(lookups.mock.settledResults.map((result) => result.value)).toEqual([
+        [expect.objectContaining({ storageKey: activeKey })],
+        [expect.objectContaining({ uploadId: writingId })],
+      ])
     },
   )
 

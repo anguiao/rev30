@@ -1,9 +1,10 @@
 import { ATTACHMENT_CLEANUP_POLICY_UNREFERENCED } from '@rev30/contracts'
 import { subMilliseconds } from '@rev30/utils'
-import { and, asc, eq, inArray, isNull, like, lte, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
 import { unionAll } from 'drizzle-orm/pg-core'
 import type { Logger } from 'pino'
-import type { Db } from '../../db'
+import { z } from 'zod'
+import type { Db, DbReader } from '../../db'
 import { attachmentReferences, attachments, attachmentUploadSessions } from '../../db/schema'
 import { AttachmentStorageListError } from './errors'
 import { lockActiveAttachmentsByIds } from './references'
@@ -64,6 +65,48 @@ async function deleteAttachmentStorageObject(
   return true
 }
 
+async function findOrphanedUploadKeys(database: DbReader, storageProvider: string, keys: string[]) {
+  const uploadIds = keys.map(getUploadIdFromUploadStorageKey)
+  const sessionIds = uploadIds.filter((id) => z.regexes.guid.test(id))
+  const protectedRows = await unionAll(
+    database
+      .select({
+        storageKey: sql<string | null>`${attachments.storageKey}`.as('storage_key'),
+        uploadId: sql<string | null>`null::uuid`.as('upload_id'),
+      })
+      .from(attachments)
+      .where(
+        and(
+          eq(attachments.storageProvider, storageProvider),
+          inArray(attachments.storageKey, keys),
+          isNull(attachments.deletedAt),
+        ),
+      ),
+    database
+      .select({
+        storageKey: sql<string | null>`${attachmentUploadSessions.storageKey}`.as('storage_key'),
+        uploadId: sql<string | null>`${attachmentUploadSessions.id}`.as('upload_id'),
+      })
+      .from(attachmentUploadSessions)
+      .where(
+        or(
+          inArray(attachmentUploadSessions.storageKey, keys),
+          inArray(attachmentUploadSessions.id, sessionIds),
+        ),
+      ),
+  )
+
+  const protectedStorageKeys = new Set(
+    protectedRows.flatMap((row) => (row.storageKey ? [row.storageKey] : [])),
+  )
+  const protectedUploadIds = new Set(
+    protectedRows.flatMap((row) => (row.uploadId ? [row.uploadId] : [])),
+  )
+  return keys.filter(
+    (key, index) => !protectedStorageKeys.has(key) && !protectedUploadIds.has(uploadIds[index]!),
+  )
+}
+
 export async function cleanupOrphanedAttachmentUploads(
   database: Db,
   storage: AttachmentStorage,
@@ -83,54 +126,20 @@ export async function cleanupOrphanedAttachmentUploads(
   }
   signal.throwIfAborted()
   const candidates = entries.filter((entry) => entry.modifiedAt.getTime() <= cutoff.getTime())
-
-  if (candidates.length === 0) {
-    return { deletedCount: 0, failedCount: 0 }
-  }
-
-  const protectedRows = await unionAll(
-    database
-      .select({
-        storageKey: sql<string | null>`${attachments.storageKey}`.as('storage_key'),
-        uploadId: sql<string | null>`null::uuid`.as('upload_id'),
-      })
-      .from(attachments)
-      .where(
-        and(
-          eq(attachments.storageProvider, storage.provider),
-          like(attachments.storageKey, `${ATTACHMENT_UPLOAD_STORAGE_PREFIX}/%`),
-          isNull(attachments.deletedAt),
-        ),
-      ),
-    database
-      .select({
-        storageKey: sql<string | null>`${attachmentUploadSessions.storageKey}`.as('storage_key'),
-        uploadId: sql<string | null>`${attachmentUploadSessions.id}`.as('upload_id'),
-      })
-      .from(attachmentUploadSessions),
-  )
-  signal.throwIfAborted()
-
-  const protectedStorageKeys = new Set(
-    protectedRows.flatMap((row) => (row.storageKey ? [row.storageKey] : [])),
-  )
-  const protectedUploadIds = new Set(
-    protectedRows.flatMap((row) => (row.uploadId ? [row.uploadId] : [])),
-  )
   const result: AttachmentCleanupResult = { deletedCount: 0, failedCount: 0 }
 
-  for (const candidate of candidates) {
-    if (
-      protectedStorageKeys.has(candidate.key) ||
-      protectedUploadIds.has(getUploadIdFromUploadStorageKey(candidate.key))
-    ) {
-      continue
-    }
+  for (let start = 0; start < candidates.length; start += cleanupBatchSize) {
+    signal.throwIfAborted()
+    const keys = candidates.slice(start, start + cleanupBatchSize).map((entry) => entry.key)
+    const orphanedKeys = await findOrphanedUploadKeys(database, storage.provider, keys)
+    signal.throwIfAborted()
 
-    if (await deleteAttachmentStorageObject(storage, candidate.key, options)) {
-      result.deletedCount += 1
-    } else {
-      result.failedCount += 1
+    for (const key of orphanedKeys) {
+      if (await deleteAttachmentStorageObject(storage, key, options)) {
+        result.deletedCount += 1
+      } else {
+        result.failedCount += 1
+      }
     }
   }
 

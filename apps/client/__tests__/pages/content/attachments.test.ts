@@ -194,7 +194,7 @@ describe('attachments page', () => {
         {
           ...authenticatedImage,
           references: [
-            { sourceType: 'announcement', sourceId: authenticatedImage.id, label: '版本发布公告' },
+            { sourceType: 'announcement' },
             { sourceType: 'user', sourceId: signedImage.id, label: 'Ada (ada)' },
           ],
         },
@@ -205,8 +205,10 @@ describe('attachments page', () => {
     await flushPromises()
 
     const rows = wrapper.findAll('tbody tr')
-    expect(rows[0]!.text()).toContain('公告图片 · 版本发布公告')
-    expect(rows[0]!.text()).toContain('用户头像 · Ada (ada)')
+    expect(rows[0]!.findAll('li').map((item) => item.text())).toEqual([
+      '有公告引用',
+      '用户头像 · Ada (ada)',
+    ])
     expect(rows[1]!.findAll('td').some((cell) => cell.text() === '—')).toBe(true)
     expect(rows[0]!.get('[data-test="attachments-delete"]').attributes('disabled')).toBeUndefined()
   })

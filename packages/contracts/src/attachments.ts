@@ -63,11 +63,14 @@ export const attachmentImageListResponseSchema = z.object({
   pageSize: z.number().int().min(1),
 })
 
-export const attachmentReferenceSchema = z.object({
-  sourceType: z.enum(['announcement', 'user']),
-  sourceId: uuidString('引用来源 ID 无效'),
-  label: nonBlankString(),
-})
+export const attachmentReferenceSchema = z.discriminatedUnion('sourceType', [
+  z.object({ sourceType: z.literal('announcement') }),
+  z.object({
+    sourceType: z.literal('user'),
+    sourceId: uuidString('引用来源 ID 无效'),
+    label: nonBlankString(),
+  }),
+])
 
 export const attachmentListItemSchema = attachmentSchema.extend({
   createdBy: attachmentCreatedBySchema,

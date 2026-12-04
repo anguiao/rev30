@@ -171,13 +171,11 @@ const columns: DataTableColumns<AttachmentListItem> = [
         ? '—'
         : h(
             'ul',
-            { class: 'space-y-1' },
+            { class: 'space-y-1 break-words' },
             attachment.references.map((reference) =>
-              h(
-                'li',
-                { key: `${reference.sourceType}:${reference.sourceId}`, class: 'break-words' },
-                `${reference.sourceType === 'announcement' ? '公告图片' : '用户头像'} · ${reference.label}`,
-              ),
+              reference.sourceType === 'announcement'
+                ? h('li', { key: 'announcement' }, '有公告引用')
+                : h('li', { key: reference.sourceId }, `用户头像 · ${reference.label}`),
             ),
           ),
   },

@@ -251,7 +251,7 @@ async function createReferencedAnnouncement(
     sourceField: 'contentJson',
   })
 
-  return { sourceType: 'announcement' as const, sourceId: id, label: input.title }
+  return id
 }
 
 afterEach(async () => {
@@ -262,7 +262,7 @@ afterEach(async () => {
 
 describe('attachment routes integration', () => {
   dbTest(
-    'lists all active sources for attachment readers without marking announcements read',
+    'summarizes announcement references for all attachment readers and lists avatar users',
     async ({ db: database }) => {
       const { app, authenticated } = await createAttachmentIntegrationFixture(database)
       const reader = await createSystemAccessFixture(database, {
@@ -270,7 +270,7 @@ describe('attachment routes integration', () => {
       })
       const uploaded: Attachment[] = []
 
-      for (const originalName of ['used.png', 'unused.png']) {
+      for (const originalName of ['used.png', 'unpublished.png', 'unused.png']) {
         const { completeResponse } = await uploadAttachmentThroughSession(app, authenticated, {
           bytes: pngBytes,
           contentType: 'image/png',
@@ -281,33 +281,34 @@ describe('attachment routes integration', () => {
       }
 
       const usedId = uploaded[0]!.id
-      const unusedId = uploaded[1]!.id
-      const published = await createReferencedAnnouncement(database, usedId, {
+      const unpublishedId = uploaded[1]!.id
+      const unusedId = uploaded[2]!.id
+      const publishedId = await createReferencedAnnouncement(database, usedId, {
         title: 'Public announcement',
         status: ANNOUNCEMENT_STATUS_PUBLISHED,
         visibility: ANNOUNCEMENT_VISIBILITY_ALL,
       })
-      const targeted = await createReferencedAnnouncement(database, usedId, {
+      const targetedId = await createReferencedAnnouncement(database, usedId, {
         title: 'Other audience announcement',
         status: ANNOUNCEMENT_STATUS_PUBLISHED,
         visibility: ANNOUNCEMENT_VISIBILITY_TARGETED,
       })
       await database.insert(announcementTargets).values({
-        announcementId: targeted.sourceId,
+        announcementId: targetedId,
         targetType: ANNOUNCEMENT_TARGET_TYPE_USER,
         targetId: authenticated.userId,
       })
-      const draft = await createReferencedAnnouncement(database, usedId, {
+      await createReferencedAnnouncement(database, unpublishedId, {
         title: 'Draft announcement',
         status: ANNOUNCEMENT_STATUS_DRAFT,
         visibility: ANNOUNCEMENT_VISIBILITY_ALL,
       })
-      const archived = await createReferencedAnnouncement(database, usedId, {
+      await createReferencedAnnouncement(database, unpublishedId, {
         title: 'Archived announcement',
         status: ANNOUNCEMENT_STATUS_ARCHIVED,
         visibility: ANNOUNCEMENT_VISIBILITY_ALL,
       })
-      await createReferencedAnnouncement(database, usedId, {
+      await createReferencedAnnouncement(database, unusedId, {
         title: 'Deleted announcement',
         status: ANNOUNCEMENT_STATUS_PUBLISHED,
         visibility: ANNOUNCEMENT_VISIBILITY_ALL,
@@ -315,15 +316,15 @@ describe('attachment routes integration', () => {
       })
       await database.insert(attachmentReferences).values([
         {
-          attachmentId: usedId,
+          attachmentId: unusedId,
           sourceType: 'announcement',
-          sourceId: published.sourceId,
+          sourceId: publishedId,
           sourceField: 'summary',
         },
         {
-          attachmentId: usedId,
+          attachmentId: unusedId,
           sourceType: 'unsupported',
-          sourceId: published.sourceId,
+          sourceId: publishedId,
           sourceField: 'contentJson',
         },
       ])
@@ -337,27 +338,28 @@ describe('attachment routes integration', () => {
         avatarId: usedId,
         deletedAt: new Date(),
       })
-      const otherReference = {
-        sourceType: 'user',
-        sourceId: otherUser.id,
-        label: `${otherUser.nickname} (${otherUser.username})`,
+
+      for (const { authHeaders } of [reader, authenticated]) {
+        const response = await app.request('/api/attachments?usage=reference-list', {
+          headers: authHeaders,
+        })
+        expect(response.status).toBe(200)
+        const body = (await response.json()) as AttachmentListResponse
+
+        expect(body.total).toBe(3)
+        expect(body.list.find((item) => item.id === usedId)?.references).toEqual([
+          { sourceType: 'announcement' },
+          {
+            sourceType: 'user',
+            sourceId: otherUser.id,
+            label: `${otherUser.nickname} (${otherUser.username})`,
+          },
+        ])
+        expect(body.list.find((item) => item.id === unpublishedId)?.references).toEqual([
+          { sourceType: 'announcement' },
+        ])
+        expect(body.list.find((item) => item.id === unusedId)?.references).toEqual([])
       }
-
-      const response = await app.request('/api/attachments?usage=reference-list', {
-        headers: reader.authHeaders,
-      })
-      const body = (await response.json()) as AttachmentListResponse
-
-      expect(response.status).toBe(200)
-      expect(body.total).toBe(2)
-      expect(body.list.find((item) => item.id === usedId)?.references).toEqual(
-        [published, targeted, draft, archived, otherReference].sort(
-          (left, right) =>
-            left.sourceType.localeCompare(right.sourceType) ||
-            left.sourceId.localeCompare(right.sourceId),
-        ),
-      )
-      expect(body.list.find((item) => item.id === unusedId)?.references).toEqual([])
 
       await expect(database.select().from(announcementReads)).resolves.toEqual([])
     },

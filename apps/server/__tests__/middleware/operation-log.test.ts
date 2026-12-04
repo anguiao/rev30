@@ -138,17 +138,17 @@ describe('operation log registration and middleware', () => {
     expect(logger.error).not.toHaveBeenCalled()
   })
 
-  it('truncates Unicode code points and line breaks without discarding the event', async () => {
+  it('preserves 512 Unicode code points and truncates at 513', async () => {
     const events: OperationLogEvent[] = []
     const logger = createLoggerSpy()
-    const unicodeValue = '😀'.repeat(520)
-    const multilineValue = `${'a\n'.repeat(300)}a`
+    const prefix = `${'😀'.repeat(510)}\n`
+    const atLimit = `${prefix}😀`
     const app = createTestApp({ events, logger }).post(
       '/unicode',
       (c, next) =>
         operationLog(c, next, 'system:user:update', () => ({
-          targetKey: unicodeValue,
-          targetLabel: multilineValue,
+          targetKey: atLimit,
+          targetLabel: `${atLimit}x`,
         })),
       (c) => c.json({ ok: true }),
     )
@@ -158,11 +158,9 @@ describe('operation log registration and middleware', () => {
     expect(response.status).toBe(200)
     expect(events).toHaveLength(1)
     expect(events[0]).toMatchObject({
-      targetKey: `${'😀'.repeat(511)}…`,
-      targetLabel: `${Array.from(multilineValue).slice(0, 511).join('')}…`,
+      targetKey: atLimit,
+      targetLabel: `${prefix}…`,
     })
-    expect(Array.from(events[0]!.targetKey ?? '')).toHaveLength(512)
-    expect(Array.from(events[0]!.targetLabel ?? '')).toHaveLength(512)
   })
 
   it('records the target fields supplied by the route for any action', async () => {

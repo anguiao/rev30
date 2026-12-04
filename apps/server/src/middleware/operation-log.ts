@@ -16,11 +16,17 @@ import type { RequestContextEnv } from './request-context'
 const MAX_SNAPSHOT_LENGTH = 512
 
 function truncateSnapshot(value: string) {
-  const characters = Array.from(value)
+  if (value.length <= MAX_SNAPSHOT_LENGTH) return value
 
-  return characters.length <= MAX_SNAPSHOT_LENGTH
-    ? value
-    : `${characters.slice(0, MAX_SNAPSHOT_LENGTH - 1).join('')}…`
+  const prefix: string[] = []
+  for (const character of value) {
+    if (prefix.length === MAX_SNAPSHOT_LENGTH) {
+      prefix[MAX_SNAPSHOT_LENGTH - 1] = '…'
+      return prefix.join('')
+    }
+    prefix.push(character)
+  }
+  return value
 }
 
 const normalizedSnapshotSchema = z.string().trim().transform(truncateSnapshot)

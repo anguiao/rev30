@@ -13,6 +13,7 @@ import { authPasswordCredentials, authSessions, opsLoginLogs, systemUsers } from
 import type { ClientIpSource } from '../../runtime/trusted-proxy'
 import { findDepartmentSummariesByUserId } from '../system/departments/repository'
 import { findRoleSummariesByUserId } from '../system/roles/repository'
+import { assertValidAvatarChange, lockActiveUserById } from '../system/users/repository'
 
 export type AuthRequestMetadata = {
   requestId: string
@@ -123,6 +124,12 @@ export function createAuthRepository(database: Db) {
     },
     async updateUserProfile(userId: string, input: AuthProfileUpdateInput) {
       return database.transaction(async (tx) => {
+        if (input.avatarId) {
+          const user = await lockActiveUserById(tx, userId)
+          if (!user) return undefined
+          await assertValidAvatarChange(tx, input.avatarId, user.avatarId)
+        }
+
         const [updated] = await tx
           .update(systemUsers)
           .set(input)

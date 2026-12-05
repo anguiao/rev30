@@ -1,4 +1,6 @@
 import {
+  ATTACHMENT_CLEANUP_POLICY_MANUAL,
+  ATTACHMENT_READ_POLICY_AUTHENTICATED,
   BUILT_IN_ADMIN_ROLE_CODE,
   USER_STATUS_ENABLED,
   type UserCreateInput,
@@ -17,6 +19,8 @@ import {
   systemUserRoles,
   systemUsers,
 } from '../../../db/schema'
+import { isRasterImage } from '../../attachments/policy'
+import { lockActiveAttachmentsByIds } from '../../attachments/references'
 import type { UserAccess } from '../../auth/access'
 import { clearPasswordAttempts } from '../../auth/password-attempts'
 import {
@@ -30,6 +34,7 @@ import {
 } from '../roles/repository'
 import {
   BuiltInUserMutationError,
+  UserInvalidAvatarError,
   UserInvalidDepartmentError,
   UserInvalidRoleError,
   UserMutationForbiddenError,
@@ -83,7 +88,26 @@ async function lockActiveRoleIdsOrThrow(executor: DbReader, ids: string[]) {
   return rows
 }
 
-async function lockActiveUserById(executor: DbReader, id: string) {
+export async function assertValidAvatarChange(
+  executor: DbReader,
+  avatarId: string | null | undefined,
+  currentAvatarId: string | null = null,
+) {
+  if (!avatarId || avatarId === currentAvatarId) return
+
+  const [avatar] = await lockActiveAttachmentsByIds(executor, [avatarId])
+  if (
+    !avatar ||
+    avatar.usage !== 'avatar' ||
+    avatar.readPolicy !== ATTACHMENT_READ_POLICY_AUTHENTICATED ||
+    avatar.cleanupPolicy !== ATTACHMENT_CLEANUP_POLICY_MANUAL ||
+    !isRasterImage(avatar.mimeType)
+  ) {
+    throw new UserInvalidAvatarError()
+  }
+}
+
+export async function lockActiveUserById(executor: DbReader, id: string) {
   const [user] = await executor
     .select()
     .from(systemUsers)
@@ -267,6 +291,7 @@ export function createUserRepository(database: Db) {
           lockActiveRoleIdsOrThrow(tx, roleIds),
         ])
         await assertRoleIdsWithinAccessScope(tx, roleIds, access, 'role-assignment')
+        await assertValidAvatarChange(tx, userInput.avatarId)
 
         const [created] = await tx.insert(systemUsers).values(userInput).returning()
 
@@ -380,6 +405,7 @@ export function createUserRepository(database: Db) {
           await lockActiveRoleIdsOrThrow(tx, roleIds)
           await assertRoleIdsWithinAccessScope(tx, roleIds, access, 'role-assignment')
         }
+        await assertValidAvatarChange(tx, userInput.avatarId, existingUser.avatarId)
 
         const userUpdateValues = Object.values(userInput).some((value) => value !== undefined)
           ? userInput

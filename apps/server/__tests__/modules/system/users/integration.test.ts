@@ -4,6 +4,7 @@ import type { z } from 'zod'
 import { eq, inArray } from 'drizzle-orm'
 import { Hono } from 'hono'
 import {
+  ATTACHMENT_READ_POLICY_AUTHENTICATED,
   BUILT_IN_ADMIN_ROLE_CODE,
   ROLE_STATUS_DISABLED,
   USER_STATUS_DISABLED,
@@ -108,7 +109,7 @@ async function assignResourcesToRole(
   )
 }
 
-async function createAvatarAttachment(database: TestDatabase, createdBy: string) {
+async function createImageAttachment(database: TestDatabase, createdBy: string, usage: string) {
   const id = randomUUID()
   const now = new Date('2026-05-30T00:00:00.000Z')
   const [attachment] = await database
@@ -121,14 +122,15 @@ async function createAvatarAttachment(database: TestDatabase, createdBy: string)
       mimeType: 'image/png',
       extension: 'png',
       size: 128,
-      usage: 'avatar',
+      usage,
+      readPolicy: ATTACHMENT_READ_POLICY_AUTHENTICATED,
       createdBy,
       createdAt: now,
     })
     .returning()
 
   if (!attachment) {
-    throw new Error('Expected avatar attachment')
+    throw new Error('Expected image attachment')
   }
 
   return attachment
@@ -401,27 +403,21 @@ describe('user routes', () => {
     },
   )
 
-  dbTest('returns bad request when avatar ids do not exist', async ({ db: database }) => {
-    const app = await createTestApp(database)
+  dbTest('rejects missing and announcement images as avatars on creation', async ({ db }) => {
+    const fixture = await createSystemAccessFixture(db, { admin: true })
+    const app = await createTestApp(db, fixture.authHeaders)
+    const image = await createImageAttachment(db, fixture.userId, 'announcement-content-image')
 
-    const response = await app.request(
-      '/api/system/users',
-      jsonRequest(
-        {
-          username: 'invalid-avatar-user',
-          nickname: 'Invalid Avatar User',
-          avatarId: '11111111-1111-4111-8111-111111111111',
-        },
-        { method: 'POST' },
-      ),
-    )
-
-    await expectJsonResponse(response, {
-      status: 400,
-      body: {
-        message: '请求体无效',
-      },
-    })
+    for (const avatarId of [randomUUID(), image.id]) {
+      const response = await app.request(
+        '/api/system/users',
+        jsonRequest(
+          { username: 'invalid-avatar-user', nickname: 'Invalid Avatar User', avatarId },
+          { method: 'POST' },
+        ),
+      )
+      await expectJsonResponse(response, { status: 400, body: { message: '请求体无效' } })
+    }
   })
 
   dbTest(
@@ -551,7 +547,7 @@ describe('user routes', () => {
       usernamePrefix: 'avatar-admin',
     })
     const app = await createTestApp(database, fixture.authHeaders)
-    const avatar = await createAvatarAttachment(database, fixture.userId)
+    const avatar = await createImageAttachment(database, fixture.userId, 'avatar')
 
     const { body: created } = await createUser(app, {
       username: 'avatar-user',
@@ -578,6 +574,13 @@ describe('user routes', () => {
     const softDeletedAvatarDetailBody = (await softDeletedAvatarDetailResponse.json()) as User
     expect(softDeletedAvatarDetailBody.avatarId).toBe(avatar.id)
 
+    const renameResponse = await app.request(
+      `/api/system/users/${created.id}`,
+      jsonRequest({ nickname: 'New Name', avatarId: avatar.id }, { method: 'PATCH' }),
+    )
+    expect(renameResponse.status).toBe(200)
+    expect(await renameResponse.json()).toMatchObject({ nickname: 'New Name', avatarId: avatar.id })
+
     const updateResponse = await app.request(`/api/system/users/${created.id}`, {
       method: 'PATCH',
       body: JSON.stringify({ avatarId: null }),
@@ -587,6 +590,12 @@ describe('user routes', () => {
 
     expect(updateResponse.status).toBe(200)
     expect(updateBody.avatarId).toBeNull()
+
+    const reassignResponse = await app.request(
+      `/api/system/users/${created.id}`,
+      jsonRequest({ avatarId: avatar.id }, { method: 'PATCH' }),
+    )
+    expect(reassignResponse.status).toBe(400)
   })
 
   dbTest('filters paginated users by department and role assignments', async ({ db: database }) => {

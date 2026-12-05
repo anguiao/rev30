@@ -4,6 +4,9 @@ import { eq, sql } from 'drizzle-orm'
 import { Hono } from 'hono'
 import { sign, verify } from 'hono/jwt'
 import {
+  ATTACHMENT_CLEANUP_POLICY_UNREFERENCED,
+  ATTACHMENT_READ_POLICY_AUTHENTICATED,
+  ATTACHMENT_READ_POLICY_SIGNED,
   AUTH_ACTION_HEADER,
   AUTH_ACTION_REFRESH,
   RESOURCE_TYPE_ACTION,
@@ -16,7 +19,6 @@ import {
   type AuthLoginInput,
   type AuthLoginResponse,
   type ErrorResponse,
-  type User,
 } from '@rev30/contracts'
 import {
   attachments,
@@ -833,7 +835,20 @@ describe('auth routes', () => {
     })
   })
 
-  dbTest('updates current user avatar ids through profile updates', async ({ db: database }) => {
+  dbTest.for([
+    { name: 'a manual avatar', attributes: {}, status: 200 },
+    {
+      name: 'an auto-cleaned avatar',
+      attributes: { cleanupPolicy: ATTACHMENT_CLEANUP_POLICY_UNREFERENCED },
+      status: 400,
+    },
+    {
+      name: 'a signed-only avatar',
+      attributes: { readPolicy: ATTACHMENT_READ_POLICY_SIGNED },
+      status: 400,
+    },
+    { name: 'a non-image attachment', attributes: { mimeType: 'application/pdf' }, status: 400 },
+  ])('returns $status for $name', async ({ attributes, status }, { db: database }) => {
     const app = createTestApp(database)
     const registered = await createLoggedInAccount(app, database)
     const avatarId = randomUUID()
@@ -848,8 +863,10 @@ describe('auth routes', () => {
       extension: 'png',
       size: 128,
       usage: 'avatar',
+      readPolicy: ATTACHMENT_READ_POLICY_AUTHENTICATED,
       createdBy: registered.user.id,
       createdAt: now,
+      ...attributes,
     })
 
     const response = await app.request('/api/auth/me/profile', {
@@ -865,10 +882,10 @@ describe('auth routes', () => {
         'content-type': 'application/json',
       },
     })
-    const body = (await response.json()) as User
-
-    expect(response.status).toBe(200)
-    expect(body.avatarId).toBe(avatarId)
+    expect(response.status).toBe(status)
+    expect(await response.json()).toMatchObject(
+      status === 200 ? { avatarId } : { message: '请求体无效' },
+    )
   })
 
   dbTest(

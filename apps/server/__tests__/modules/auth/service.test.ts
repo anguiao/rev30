@@ -21,6 +21,7 @@ const repository = vi.hoisted(() => ({
   findValidSessionUser: vi.fn(),
   touchSession: vi.fn(),
   revokeValidSession: vi.fn(),
+  updateUserProfile: vi.fn(),
   findPasswordChangeAccount: vi.fn(),
   updatePasswordAndReplaceSession: vi.fn(),
 }))
@@ -208,6 +209,20 @@ describe('auth service', () => {
     repository.touchSession.mockResolvedValue(undefined)
     const service = createAuthService({} as never, config)
     await expect(service.me(pair.accessToken)).rejects.toBeInstanceOf(AuthUnauthorizedError)
+  })
+
+  it('returns the saved profile when the account was disabled after authentication', async () => {
+    const saved = account(USER_STATUS_DISABLED)
+    repository.updateUserProfile.mockResolvedValueOnce(saved)
+    const service = createAuthService({} as never, config)
+
+    await expect(
+      service.updateProfile(userId, { nickname: saved.user.nickname, email: null, phone: null }),
+    ).resolves.toMatchObject({
+      id: userId,
+      nickname: saved.user.nickname,
+      status: USER_STATUS_DISABLED,
+    })
   })
 
   it('prefers the access session over a different refresh session during logout', async () => {

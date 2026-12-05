@@ -297,7 +297,7 @@ export function createAuthService(database: Db, config: AuthConfig) {
         repository.updateUserProfile(userId, input),
       )
 
-      if (!updated || updated.user.status !== USER_STATUS_ENABLED) {
+      if (!updated) {
         throw new AuthUnauthorizedError()
       }
 

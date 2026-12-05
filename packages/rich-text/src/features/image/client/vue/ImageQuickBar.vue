@@ -7,7 +7,14 @@ import { getSelectedImageAttrs, openImagePicker } from '../editor'
 const props = defineProps<RichTextQuickBarComponentProps>()
 
 const editor = props.editor
-const image = computed(() => getSelectedImageAttrs(editor.state.selection))
+const downloadUrl = computed(() => {
+  const src = getSelectedImageAttrs(editor.state.selection)?.src.trim()
+  if (!src) return null
+  if (/^data:image\/(?:jpeg|png|webp);base64,/i.test(src)) return src
+
+  const url = URL.parse(src, document.baseURI)
+  return url?.origin === window.location.origin && url.origin !== 'null' ? url.href : null
+})
 
 function openPicker() {
   openImagePicker(editor)
@@ -17,10 +24,11 @@ function openPicker() {
 <template>
   <div class="contents">
     <NButton
+      v-if="downloadUrl"
       tag="a"
       data-test="rich-text-quick-bar-image-download"
       data-rich-text-toolbar-item="image-download"
-      :href="image?.src"
+      :href="downloadUrl"
       download
       size="small"
       style="--n-padding: 0 6px"

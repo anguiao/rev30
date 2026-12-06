@@ -156,16 +156,16 @@ describe('announcement routes', () => {
       path: '',
       access: ['create'],
       status: 201,
-      body: createBody,
-      action: 'create',
+      body: { ...createBody, publish: true },
+      action: 'publish',
     },
     {
       method: 'PATCH',
       path: `/${announcementId}`,
       access: ['update', 'list'],
       status: 200,
-      body: { title: 'Updated' },
-      action: 'update',
+      body: { title: 'Updated', publish: true },
+      action: 'publish',
     },
     {
       method: 'POST',
@@ -369,7 +369,7 @@ describe('announcement routes', () => {
     mocks.service.create.mockRejectedValueOnce(new AnnouncementContentInvalidError())
     const invalidContentCreateResponse = await app.request('/api/content/announcements', {
       method: 'POST',
-      body: JSON.stringify(createBody),
+      body: JSON.stringify({ ...createBody, publish: true }),
       headers,
     })
     expect(invalidContentCreateResponse.status).toBe(400)
@@ -377,6 +377,14 @@ describe('announcement routes', () => {
       field: 'contentJson',
       message: '正文格式无效',
     })
+    expect(events).toMatchObject([
+      {
+        action: 'content:announcement:publish',
+        targetLabel: createBody.title,
+        httpStatus: 400,
+        result: 'failure',
+      },
+    ])
 
     mocks.service.update.mockRejectedValueOnce(new AnnouncementContentInvalidError())
     const invalidContentResponse = await app.request(

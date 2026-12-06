@@ -147,9 +147,15 @@ export function createAnnouncementRoutes(database: Db) {
       requireAccess('content:announcement:create'),
       announcementCreateBodyValidator,
       (c, next) =>
-        operationLog(c, next, 'content:announcement:create', () => ({
-          targetLabel: c.req.valid('json').title,
-        })),
+        operationLog(
+          c,
+          next,
+          () =>
+            c.req.valid('json').publish
+              ? 'content:announcement:publish'
+              : 'content:announcement:create',
+          () => ({ targetLabel: c.req.valid('json').title }),
+        ),
       async (c) => {
         const body: AnnouncementCreateInput = c.req.valid('json')
 
@@ -162,10 +168,18 @@ export function createAnnouncementRoutes(database: Db) {
       announcementIdValidator,
       announcementUpdateBodyValidator,
       (c, next) =>
-        operationLog(c, next, 'content:announcement:update', () => ({
-          targetKey: c.req.valid('param').id,
-          targetLabel: c.req.valid('json').title,
-        })),
+        operationLog(
+          c,
+          next,
+          () =>
+            c.req.valid('json').publish
+              ? 'content:announcement:publish'
+              : 'content:announcement:update',
+          () => ({
+            targetKey: c.req.valid('param').id,
+            targetLabel: c.req.valid('json').title,
+          }),
+        ),
       async (c) => {
         const { id } = c.req.valid('param')
         const body: AnnouncementUpdateInput = c.req.valid('json')

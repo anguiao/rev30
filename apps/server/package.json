@@ -35,7 +35,7 @@
     "@iconify/json": "catalog:",
     "@iconify/tools": "^5.0.14",
     "@iconify/types": "^2.0.0",
-    "@iconify/utils": "^3.1.7",
+    "@iconify/utils": "^3.1.8",
     "@rev30/contracts": "workspace:*",
     "@rev30/rich-text": "workspace:*",
     "@rev30/utils": "workspace:*",
@@ -48,7 +48,7 @@
     "hono": "catalog:",
     "mime-types": "^3.0.2",
     "pino": "^10.4.0",
-    "postgres": "^3.4.9",
+    "postgres": "^3.4.10",
     "zod": "catalog:"
   },
   "devDependencies": {

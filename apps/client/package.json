@@ -12,13 +12,13 @@
     "coverage": "vitest run --pool=threads --coverage"
   },
   "dependencies": {
-    "@iconify/vue": "^5.0.5",
+    "@iconify/vue": "^5.0.6",
     "@pinia/colada": "^1.4.9",
     "@pinia/colada-plugin-auto-refetch": "^0.2.7",
     "@rev30/contracts": "workspace:*",
     "@rev30/rich-text": "workspace:*",
     "@rev30/utils": "workspace:*",
-    "@tanstack/vue-form": "^1.33.5",
+    "@tanstack/vue-form": "^1.33.6",
     "@vueuse/core": "catalog:",
     "bytes": "catalog:",
     "echarts": "^6.1.0",
@@ -31,7 +31,7 @@
     "pinia": "^4.1.0",
     "vue": "catalog:",
     "vue-echarts": "^8.3.2",
-    "vue-router": "^5.5.1",
+    "vue-router": "^5.6.1",
     "zod": "catalog:"
   },
   "devDependencies": {

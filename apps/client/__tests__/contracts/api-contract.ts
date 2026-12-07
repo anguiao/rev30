@@ -74,7 +74,7 @@ const resourceCreateMenuInput: Parameters<typeof api.system.resources.$post>[0] 
   },
 }
 
-void [
+export {
   roleQuery,
   userQuery,
   roleCreateInput,
@@ -83,4 +83,4 @@ void [
   userCreateWithRoleIds,
   invalidResourceQuery,
   resourceCreateMenuInput,
-]
+}

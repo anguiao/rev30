@@ -8,6 +8,7 @@ import { getFileBasedRouteName } from 'vue-router/unplugin'
 export default defineConfig({
   plugins: [
     vueRouter({
+      caseSensitive: false,
       watch: process.env.NODE_ENV === 'development' && !process.env.CI,
       getRouteName: (routeNode) => getFileBasedRouteName(routeNode).replace(/\/+/g, '/'),
     }),
